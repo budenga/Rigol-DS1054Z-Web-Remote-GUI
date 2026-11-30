@@ -435,8 +435,13 @@ def _pre_to_dict(p: WaveformPreamble) -> dict:
             ("fmt", "typ", "points", "count", "xinc", "xorig", "xref", "yinc", "yorig", "yref")}
 
 
-def save_npz(cap: AnalysisCapture, path_or_file) -> None:
-    """Compressed .npz. Stores the raw bytes + preambles when known (bit-exact reload)."""
+def save_npz(cap: AnalysisCapture, path_or_file, channels: dict | None = None) -> None:
+    """Compressed .npz. Stores the raw bytes + preambles when known (bit-exact reload).
+
+    ``channels`` ({ch: (raw uint8 array, WaveformPreamble)}) adds every channel of a RAW
+    read as ``raw_ch<n>`` with its preamble in ``meta["channels"]``; ``load_npz`` still
+    opens the file as the V/I pair.
+    """
     meta = {
         "version": NPZ_VERSION, "id": cap.id, "ts": cap.ts, "source": cap.source,
         "v_ch": cap.v_ch, "i_ch": cap.i_ch, "t0": cap.t0, "dt": cap.dt, "n": cap.n,
@@ -451,6 +456,11 @@ def save_npz(cap: AnalysisCapture, path_or_file) -> None:
     else:
         arrays["v"] = cap.v
         arrays["i"] = cap.i
+    if channels:
+        meta["channels"] = {}
+        for ch, (raw, pre) in sorted(channels.items()):
+            arrays[f"raw_ch{ch}"] = raw
+            meta["channels"][str(ch)] = _pre_to_dict(pre)
     np.savez_compressed(path_or_file, meta_json=np.array(json.dumps(meta, allow_nan=True)), **arrays)
 
 

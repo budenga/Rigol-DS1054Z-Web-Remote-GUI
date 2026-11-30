@@ -88,6 +88,8 @@ class AcquisitionManager:
         self.then_raw = False
         self.capture_count = 0
         self.last_capture: ScreenCapture | None = None
+        self.dump_count = 0
+        self.last_dump: tuple | None = None     # (id, ts, RawResult) of the last "Save RAW"
         self.last_ts: float | None = None
         self.prev_run_state: bool | None = None
         self.busy_raw = False
@@ -474,6 +476,62 @@ class AcquisitionManager:
             log.exception("raw_capture crashed")
             await self._error(str(exc))
         await self.publish()
+
+    async def dump_raw(self) -> None:
+        """Read the whole RAW memory of every enabled channel of the *stopped* scope.
+
+        The memory then holds the acquisition shown in the Scope view. The result is kept in
+        ``last_dump`` and fetched over HTTP (``/scope/raw.npz``). Never raises.
+        """
+        if self.busy_raw:
+            await self._error("A RAW read is already in progress")
+            return
+        if self.armed:
+            await self._toast("Waiting for a trigger: wait for the capture or cancel first", "warn")
+            return
+        self.busy_raw = True                 # claim the scope before the first await
+        self._raw_cancel.clear()
+        try:
+            if await self.scope.get_trigger_status() != "STOP":
+                await self._toast("Stop the scope first (Single or Stop), so the memory "
+                                  "holds the capture on screen", "warn")
+                return
+            channels = self.scope.enabled_channels()
+            if not channels:
+                await self._error("No channel is enabled on the scope")
+                return
+            await self.publish()
+
+            async def progress(ch: int, done: int, total: int, eta: float) -> None:
+                await self.sink.broadcast_json({
+                    "type": "raw_dump_progress",
+                    "data": {"ch": ch, "channels": channels, "done": done, "total": total,
+                             "eta_s": round(eta, 1)},
+                })
+
+            res = await read_raw(self.scope, channels, None, progress, self._raw_cancel)
+        except RawCancelled:
+            await self._toast("RAW read cancelled")
+            return
+        except (RawReadError, TransportError) as exc:
+            await self._error(f"RAW read failed: {exc}")
+            return
+        except Exception as exc:
+            log.exception("dump_raw crashed")
+            await self._error(f"Internal error: {exc}")
+            return
+        finally:
+            self.busy_raw = False
+            await self.publish()
+        for w in res.warnings:
+            await self._toast(w, "warn")
+        self.dump_count += 1
+        self.last_dump = (self.dump_count, time.time(), res)
+        await self.sink.broadcast_json({
+            "type": "raw_dump_done",
+            "data": {"id": self.dump_count, "n": res.n, "channels": res.channels,
+                     "seconds": round(res.seconds, 3), "bytes_per_s": round(res.bytes_per_s)},
+        })
 
     async def _apply_raw_mdep(self) -> None:
         """Set the memory depth before arming (scope in RUN) and read it back."""

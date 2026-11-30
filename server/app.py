@@ -1,6 +1,7 @@
 """FastAPI application: static GUI, WebSocket endpoint and analysis import/export."""
 
 import asyncio
+import io
 import logging
 import math
 import platform
@@ -121,6 +122,37 @@ async def screenshot():
 @app.get("/screenshot/invert")
 async def screenshot_invert():
     return await _screenshot(True)
+
+
+# --- Scope view: Save RAW ------------------------------------------------------
+
+@app.get("/scope/raw.npz")
+async def scope_raw_npz(id: int | None = None):
+    """The last "Save RAW" read: every enabled channel (``raw_ch<n>``) plus the V/I pair, so
+    the file also opens in the Power analysis view."""
+    if not _manager or not _analysis:
+        return _err(503, "Not ready")
+    dump = _manager.last_dump
+    if dump is None:
+        return _err(404, "No RAW read yet")
+    dump_id, ts, res = dump
+    if id is not None and id != dump_id:
+        return _err(409, "A newer RAW read replaced this one; save again")
+    v_ch, i_ch = _analysis.v_ch, _analysis.i_ch
+    if v_ch not in res.raw or i_ch not in res.raw:
+        v_ch = res.channels[0]
+        i_ch = res.channels[1] if len(res.channels) > 1 else v_ch
+
+    def build() -> bytes:
+        cap = an.from_raw(res, v_ch, i_ch, meta={"source": "scope_view"}, id_=dump_id, ts=ts)
+        buf = io.BytesIO()
+        an.save_npz(cap, buf, channels={c: (res.raw[c], res.preambles[c]) for c in res.channels})
+        return buf.getvalue()
+
+    data = await asyncio.to_thread(build)
+    name = f"DS1054Z_raw_{time.strftime('%Y%m%d_%H%M%S', time.localtime(ts))}.npz"
+    return Response(data, media_type="application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="{quote(name)}"'})
 
 
 # --- log folder --------------------------------------------------------------

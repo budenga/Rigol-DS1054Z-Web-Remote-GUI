@@ -121,6 +121,8 @@ async def _dispatch(session, manager, analysis, msg: dict) -> None:
             await manager.set_raw_mdep(int(n))
     elif t == "raw_capture":
         await manager.raw_capture(str(msg.get("mode", "single")))
+    elif t == "raw_save":
+        await manager.dump_raw()
     elif t == "screenshot":
         args = msg.get("args") or {}
         try:
