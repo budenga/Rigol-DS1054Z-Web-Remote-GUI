@@ -8,9 +8,13 @@ are available the instant the capture is (no ``:MEAS:ITEM?`` round trip of ~0.4 
 Definitions follow the Programming Guide (``:MEASure`` overview, pp. 2-112..2-115):
 
 * ``VTOP`` / ``VBASe``: the plateau of the upper / lower half of the samples: the mean of the
-  samples within 15 % of the full range around the histogram mode (bins no finer than twice the
-  ADC's sample quantum, so noise does not hide the mode). The less of that half lies in the
-  window (a ramp, a sine), the more the extreme (``VMAX`` / ``VMIN``) is blended in, smoothly.
+  samples weighted by how populated their histogram bin is (smoothly 0 below 6 % of the peak bin,
+  1 above 10 %), tapered around the weighted median, so a clean plateau is exact, noise is averaged
+  and a few edge samples do not count; the extreme (``VMAX`` / ``VMIN``) is blended in as the
+  share of the half that fits in 15 % of the range drops from 0.6 (plateau) to 0.35 (ramp). The
+  estimator is a continuous function of the samples (``test_top_and_base_stay_sensible_...`` bounds
+  the jump per step on a square-to-triangle morph). Rounding to ADC codes costs up to ~0.15 code of
+  bias on a plateau between two codes with sub-code noise (Sheppard); that is the floor.
   The scope's own algorithm is not public, so values may
   differ slightly; the Vtop/Vbase-based items (VTOP, VBASe, VAMP, OVERshoot, PREShoot, the
   thresholds and everything measured at them) inherit that difference.
@@ -29,11 +33,11 @@ Definitions follow the Programming Guide (``:MEASure`` overview, pp. 2-112..2-11
   ``VARIance`` is the population variance. ``VAVG`` and ``VRMS`` cover the whole screen.
 * ``RDELay``/``FDELay`` = time from the first rising/falling middle crossing of source A to
   source B's (negative when B comes first). When B is periodic at A's frequency (periods within
-  5 %) B's first edge is folded into (-T/2, T/2] (T = A's period), so an edge cut by the screen start
-  cannot shift the answer by a period. When B has a single edge or runs at another frequency the
-  delay is to B's first like-polarity edge at or after A's, unfolded. ``RPHase``/``FPHase`` =
-  delay / period of A * 360 degrees, hence within (-180, 180] in the first case and *not*
-  wrapped in the second (a 3.3 ms delay after a 1 ms period is 1188 degrees).
+  5 %) B's first edge is folded into (-T/2, T/2] (T = the like-polarity period of A), so an edge
+  cut by the screen start cannot shift the answer by a period. When B has a single edge or runs
+  at another frequency the delay is to B's first like-polarity edge at or after A's, unfolded.
+  ``RPHase``/``FPHase`` = delay / T * 360 degrees in (-180, 180] **only in the folded case**;
+  without a common period the phase is undefined and ``None`` (shown as "—").
 * Samples clipped by the ADC (raw 0 or 255) are NaN and ignored everywhere. An item that
   cannot be defined (no edge, flat line, fewer than two crossings) is ``None``.
 """
@@ -154,37 +158,52 @@ class _Signal:
     def _plateau(x: np.ndarray, fallback: float, full_range: float) -> float:
         """Level of the plateau of ``x`` (one half of the samples), ``fallback`` when there is none.
 
-        1. The mode is found with bins no finer than twice the sample quantum of the data (an
-           8-bit ADC puts the samples on a grid; finer bins count in a comb pattern and lose the
-           mode as soon as there is a little noise).
-        2. ``share`` = the part of the half within 15 % of the full range around the mode. It only
-           decides *whether* there is a plateau: ~all of it is one, a third is a ramp or a sine.
-        3. The *level* is the mean of the samples within 2.5 robust sigmas (MAD, at least half a
-           quantum) of the median of that wide window, so slow edges and outliers do not pull it
-           and a noise-free plateau is returned exactly.
-        Where there is little plateau the extreme ``fallback`` is blended in, smoothly (no cliff).
+        Everything is a continuous function of the samples (no argmax of the mode, no hard cut):
+
+        * ``share`` = the largest fraction of the half that fits in a window of 15 % of the full
+          range, wherever it sits (a ramp has ~0.3, a sine ~0.5, a plateau 0.65+). It decides how far
+          the plateau is trusted: the extreme ``fallback`` is blended in linearly between share 0.35
+          and 0.6.
+        * the *level* is the mean of the samples, each weighted by how populated its histogram bin is
+          (60 bins over the half; a sample is weighted by its own bin, so the comb pattern of an ADC's
+          codes does not matter): 0 below 6 % of the peak bin, 1 above 10 %, smooth in between. A clean plateau is returned exactly (a few edge samples are below 6 %), a noisy one
+          gives the mean of its noise, and the neighbouring codes of a plateau that sits between two
+          codes carry enough mass to keep the sub-code mean.
         """
         if x.size < 3 or x.max() <= x.min() or full_range <= 0:
             return fallback
         lo_v, hi_v = float(x.min()), float(x.max())
-        u = np.unique(x)
-        gaps = np.diff(u)
+        span = hi_v - lo_v
+        nb = 60                                         # fixed fine bins: each sample is weighted by its own bin
+        span_bins = span / nb
+        counts, edges = np.histogram(x, bins=nb, range=(lo_v, hi_v))
+        w = max(1, int(round(0.15 * full_range / span_bins)))                       # bins in a 15 % window
+        csum = np.concatenate(([0], np.cumsum(counts)))
+        in_window = csum[w:] - csum[:-w] if w < nb else np.array([x.size])
+        share = float(in_window.max()) / x.size
+        idx = np.clip(np.searchsorted(edges, x, side="right") - 1, 0, nb - 1)
+        t = np.clip((counts[idx] / counts.max() - 0.06) / 0.04, 0.0, 1.0)        # 0 below 6 % of the peak, 1 above 10 %
+        weights = t * t * (3.0 - 2.0 * t)
+        # ... and tapered by the distance from the weighted median (biweight, radius 3.5 robust
+        # sigmas, at least 5 quanta): noise spreads a plateau over many bins and lowers its peak, so
+        # slow-edge samples would otherwise creep in by their bin counts. The median uses the same
+        # weights, so nothing here jumps when the highest peak changes place.
+        order = np.argsort(x)
+        cw = np.cumsum(weights[order])
+        med = float(x[order][np.searchsorted(cw, 0.5 * cw[-1])])
+        dev = np.abs(x - med)
+        o2 = np.argsort(dev)
+        cw2 = np.cumsum(weights[o2])
+        mad = float(dev[o2][np.searchsorted(cw2, 0.5 * cw2[-1])])
+        positive = x[weights > 0.5]
+        gaps = np.diff(np.unique(positive)) if positive.size > 1 else np.array([])
         gaps = gaps[gaps > full_range * 1e-6]
         quantum = float(gaps.min()) if gaps.size else 0.0
-        bin_w = min(max(0.04 * full_range, 2.0 * quantum), 0.1 * full_range)
-        nb = max(1, math.ceil((hi_v - lo_v) / bin_w))
-        counts, edges = np.histogram(x, bins=nb, range=(lo_v, hi_v))
-        k = int(np.argmax(counts))
-        in_bin = x[(x >= edges[k]) & (x <= edges[k + 1])]
-        centre = float(in_bin.mean())
-        half_window = min(max(0.15 * full_range, 3.0 * quantum), 0.3 * full_range) / 2.0
-        wide = x[np.abs(x - centre) <= half_window]
-        share = wide.size / x.size
-        med = float(np.median(wide))
-        sigma = 1.4826 * float(np.median(np.abs(wide - med)))
-        width = max(2.5 * sigma, 0.5 * quantum)
-        level = float(wide[np.abs(wide - med) <= width].mean())
-        trust = min(1.0, max(0.0, (share - 0.35) / 0.25))      # a ramp has ~0.3, a sine ~0.5, a plateau 0.65+
+        radius = max(3.5 * 1.4826 * mad, 5.0 * quantum, span_bins)
+        d = dev / radius
+        weights = weights * np.clip(1.0 - d * d, 0.0, None) ** 2
+        level = float(np.sum(weights * x) / np.sum(weights)) if weights.sum() > 0 else med
+        trust = min(1.0, max(0.0, (share - 0.35) / 0.25))
         return float(trust * level + (1.0 - trust) * fallback)
 
     @cached_property
@@ -348,14 +367,15 @@ class _Signal:
     def _period_of(mids: np.ndarray) -> float | None:
         return float(mids[1] - mids[0]) if mids.size >= 2 else None
 
-    def paired_delay(self, other: "_Signal", kind: int) -> tuple[float, bool] | None:
-        """(delay, folded): from this signal's first ``kind`` edge (0 rising, 1 falling) to B's.
+    def paired_delay(self, other: "_Signal", kind: int) -> tuple[float, float | None] | None:
+        """(delay, fold period): from this signal's first ``kind`` edge (0 rising, 1 falling) to B's.
 
         * B periodic at A's frequency (its period within 5 % of A's): B's first edge, folded into
           (-T/2, T/2] with A's period T. An earlier B edge cut by the screen start must not shift the
-          answer by a whole period, and the result is a phase in the usual sense. ``folded`` = True.
+          answer by a whole period. The second item is that period (the *like-polarity* one: falling
+          edges for a falling delay), which is also the one the phase is taken against.
         * otherwise (B has one edge, or runs at another frequency): the first like-polarity edge of B
-          at or after A's first edge, unfolded. ``folded`` = False.
+          at or after A's first edge, unfolded; the second item is None (no common period, no phase).
         """
         mine, theirs = self._mids(kind), other._mids(kind)
         if not mine.size or not theirs.size:
@@ -366,11 +386,11 @@ class _Signal:
             d = float(theirs[0]) - ta
             eps = 1e-9 * per_a                           # exactly half a period folds to +T/2, never -T/2
             d -= per_a * math.ceil((d - per_a / 2.0 - eps) / per_a)
-            return d, True
+            return d, per_a
         later = theirs[theirs >= ta - 1e-12 * max(1.0, abs(ta))]
         if not later.size:
             return None
-        return float(later[0]) - ta, False
+        return float(later[0]) - ta, None
 
 
 def _finite(x) -> float | None:
@@ -464,11 +484,11 @@ def _eval(item: str, s: _Signal, s2: _Signal | None):
         got = s.paired_delay(s2, kind)
         if got is None:
             return None
-        delay, _folded = got
+        delay, fold_period = got
         if item in ("RDELay", "FDELay"):
             return delay
-        p = s.period
-        return delay / p * 360.0 if p and p > 0 else None     # unfolded when B is not periodic at A's frequency
+        # the phase exists only with a common period: delay / that period * 360, within (-180, 180]
+        return None if fold_period is None else delay / fold_period * 360.0
     return None
 
 

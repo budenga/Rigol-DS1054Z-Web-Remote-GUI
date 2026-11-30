@@ -17,12 +17,13 @@ All notable changes to this project are listed here. Versions follow [Semantic V
 - Toasts can carry an action button.
 
 ### Fixed (review of this work)
-- Delay/phase measurements no longer jump a period when an edge is cut by the screen start; phase is wrapped into (-180°, 180°].
-- Vtop/Vbase no longer fall back to the extremes under modest noise (bins follow the ADC's sample quantum, smooth blend).
+- Delay/phase measurements no longer jump a period when an edge is cut by the screen start. When both channels run at the same frequency (periods within 5 %) the delay is folded into (-T/2, T/2] and the phase is delay/T × 360° in (-180°, 180°] (T = the like-polarity period of the first channel); otherwise the delay is to the second channel's first like-polarity edge at or after the first's and the phase is undefined, shown as "—".
+- Vtop/Vbase no longer fall back to the extremes under modest noise: a continuous, density-weighted level (exact on clean signals, bounded steps on a square-to-triangle morph, ≤ ~0.15 code bias on sub-code noise).
 - Variance shows no SI prefix on squared units (2.50e-3 V², not "2.50 mV²").
 - The RAW viewer only treats two channels as V/I when the file says so; the CSV header carries units; a CH1+CH2 Save RAW is all volts.
 - Save RAW downloads only in the tab that started it, no longer blocks that tab's other messages, and its button recovers after a reconnect.
 - Each RAW viewer tab keeps its own lanes, V/I pair and measurements.
+- A rejected Power analysis import never changes the server state; the RAW viewer CSV refuses an empty channel selection and leaves p_W out when the pair has a hidden channel.
 - Malformed `.npz` uploads are a 400 with a clear message (not a 500), non-finite `dt`/`t0` and oversized archives are refused by both importers; `scope_params` survive re-saving.
 - `raw_analyzer.py export` never truncates an existing file on a refused export; unreadable times are one-line errors.
 - Clipped samples are flagged next to app measurements (panel, Save Canvas, RAW viewer); Save Canvas uses the capture's own V/div/probe/coupling; a link error while reading scope values keeps the capture.

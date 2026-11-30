@@ -56,3 +56,13 @@ def test_power_analysis_scope_parameters_use_the_same_squared_formatter():
                  "describeEntry({id: 'VARIance,CHAN1', kind: 'scope'}, null, {'VARIance,CHAN1': null}).text, "
                  "describeEntry({id: 'VPP,CHAN1', kind: 'scope'}, null, {'VPP,CHAN1': 2.5e-3}).text]")
     assert got == ["2.50e-3 V²", "4.50 V²", "n/a", "2.500 mV"]
+
+
+def test_degrees_are_formatted_the_same_in_both_pickers():
+    got = run_js("[describeEntry({id: 'RPHase,CHAN1,CHAN2', kind: 'scope'}, null, {'RPHase,CHAN1,CHAN2': 1188}).text, "
+                 "describeEntry({id: 'RPHase,CHAN1,CHAN2', kind: 'scope'}, null, {'RPHase,CHAN1,CHAN2': -108}).text, "
+                 "describeEntry({id: 'RPHase,CHAN1,CHAN2', kind: 'scope'}, null, {'RPHase,CHAN1,CHAN2': 45}).text, "
+                 "describeEntry({id: 'RPHase,CHAN1,CHAN2', kind: 'scope'}, null, {'RPHase,CHAN1,CHAN2': null}).text, "
+                 "formatMeasurement('RPHase', 1188), formatMeasurement('FPHase', -90), formatMeasurement('RPHase', null)]")
+    assert got == ["1188 °", "-108 °", "45.0 °", "n/a", "1188 °", "-90.0 °", "—"]
+    assert not any("k°" in t for t in got)

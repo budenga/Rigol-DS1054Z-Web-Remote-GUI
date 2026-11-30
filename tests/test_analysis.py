@@ -386,6 +386,15 @@ def _npz_bytes(meta_changes=None, **arrays):
     ("0-d raw", lambda: _npz_bytes(raw_v=np.array(3, np.uint8)), "one-dimensional"),
     ("dt infinite", lambda: _npz_bytes({"dt": float("inf")}), "time base|finite"),
     ("t0 nan", lambda: _npz_bytes({"t0": float("nan")}), "time base|finite"),
+    ("dt text", lambda: _npz_bytes({"dt": "x"}), "dt must be"),
+    ("dt null", lambda: _npz_bytes({"dt": None}), "dt must be"),
+    ("t0 text", lambda: _npz_bytes({"t0": "x"}), "t0 must be"),
+    ("ts nan", lambda: _npz_bytes({"ts": float("nan")}), "ts must be"),
+    ("ts text", lambda: _npz_bytes({"ts": "now"}), "ts must be"),
+    ("id text", lambda: _npz_bytes({"id": "a"}), "integer"),
+    ("id float", lambda: _npz_bytes({"id": 1.5}), "integer"),
+    ("yinc zero", lambda: _npz_bytes({"pre_v": {**json.loads(str(np.load(io.BytesIO(_npz_bytes()))["meta_json"]))["pre_v"], "yinc": 0}}), "must not be zero"),
+    ("scope_params list", lambda: _npz_bytes({"scope_params": [1]}), "objects"),
 ])
 def test_power_analysis_npz_import_validates_like_the_raw_viewer(what, payload, match):
     with pytest.raises(an.AnalysisError, match=match):

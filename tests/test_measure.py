@@ -239,15 +239,33 @@ def test_top_and_base_of_a_noisy_quantised_square(sigma_codes):
 
 
 def test_top_and_base_stay_sensible_between_plateau_and_ramp():
-    """A square slowly morphed into a triangle (both peak at 3.3 V): Vamp never runs off to an extreme."""
+    """A square slowly morphed into a triangle (both peak at 3.3 V), 201 steps: Vamp moves with the signal
+    and never jumps by more than 0.25 V from one step to the next."""
     t = np.arange(1200)
     amps = []
-    for w in np.linspace(0.0, 1.0, 21):
+    for w in np.linspace(0.0, 1.0, 201):
         sq = np.where((t // 100) % 2 == 0, 3.3, 0.0)
         tri = 3.3 * (1 - np.abs(((t % 200) - 100) / 100.0))
         v = np.rint(((1 - w) * sq + w * tri) / 0.04) * 0.04
         amps.append(measure(v, 1e-6, 0.0, ["VAMP"])["VAMP"])
-    assert max(abs(np.array(amps) - 3.3)) < 0.65
+    assert max(abs(np.diff(amps))) < 0.25
+    assert min(amps) > 1.8 and max(amps) < 3.31
+
+
+@pytest.mark.parametrize("frac,noise_codes", [(0.25, 0.2), (0.25, 0.3), (0.25, 0.5), (0.4, 0.2), (0.4, 0.3), (0.4, 0.5)])
+def test_a_plateau_between_two_codes_keeps_its_sub_code_level(frac, noise_codes):
+    """3.0 V + frac*q on an 8-bit-like grid (q = 0.04 V) with sub-code noise: error <= ~0.15 code on average.
+    (Rounding alone biases even a plain mean by 0.14 code at frac 0.25 / noise 0.2: Sheppard, the floor.)"""
+    q = 0.04
+    rng = np.random.default_rng(1234)
+    true = 3.0 + frac * q
+    t = np.arange(1200)
+    errs = []
+    for _ in range(25):
+        v = np.rint((np.where((t // 100) % 2 == 0, true, 0.0) + rng.normal(0, noise_codes * q, t.size)) / q) * q
+        errs.append((measure(v, 1e-6, 0.0, ["VTOP"])["VTOP"] - true) / q)
+    assert abs(np.mean(errs)) <= 0.16                      # the floor is 0.144 (Sheppard); the target is 0.15
+    assert max(abs(np.array(errs))) <= 0.25
 
 
 def trapezoid(n=1200, per=200, r=0.2, hi=4.0):
@@ -356,13 +374,13 @@ def _clock(period_ms, rise_ms, n=1200, dt_us=10.0, first_edge_ms=None):
     return v
 
 
-def test_delay_to_a_single_step_is_the_plain_difference_and_the_phase_is_not_wrapped():
+def test_delay_to_a_single_step_is_the_plain_difference_and_has_no_phase():
     a = _clock(1.0, 0.5)                                          # 1 kHz, first rising edge (middle) at 0.5 ms
     t = np.arange(1200) * 10e-6
     b = np.where(t >= 3.8e-3, 4.0, 0.0)                           # one rising edge at 3.8 ms
     r = measure(a, 10e-6, 0.0, ["RDELay", "RPHase"], v2=b)
     assert r["RDELay"] == pytest.approx(3.3e-3, abs=2e-6)         # 3.8 - 0.5
-    assert r["RPHase"] == pytest.approx(3.3 / 1.0 * 360.0, abs=1.0)    # delay / period of A * 360 = 1188, unfolded
+    assert r["RPHase"] is None                                    # no common period: the phase is undefined
 
 
 def test_delay_to_a_slower_clock_uses_its_first_edge_at_or_after_a():
@@ -370,7 +388,7 @@ def test_delay_to_a_slower_clock_uses_its_first_edge_at_or_after_a():
     b = _clock(3.0, 1.5)                                          # 333 Hz, rising at 1.5, 4.5, 7.5 ms ... (1.0 ms after A's first)
     r = measure(a, 10e-6, 0.0, ["RDELay", "RPHase", "FDELay"], v2=b)
     assert r["RDELay"] == pytest.approx(1.0e-3, abs=2e-6)         # was 0.0 when folded with A's period
-    assert r["RPHase"] == pytest.approx(360.0, abs=1.0)
+    assert r["RPHase"] is None and measure(a, 10e-6, 0.0, ["FPHase"], v2=b)["FPHase"] is None
     # falling edges: A falls at 1.0, 2.0 ...; B (low from 0, high 1.5-3.0, falls at 3.0 ms) -> 2.0 ms later
     assert r["FDELay"] == pytest.approx(3.0e-3 - 1.0e-3, abs=2e-6)
 
@@ -391,7 +409,8 @@ def test_equal_frequency_within_five_percent_is_still_folded():
     assert r["RDELay"] == pytest.approx(-0.3e-3, abs=3e-6)
     assert r["RPHase"] == pytest.approx(-108.0, abs=1.5)           # -0.3 / 1.0 * 360
     b = _clock(1.2, 1.2, first_edge_ms=1.0)                       # 20 % slower: not the same frequency, no folding
-    assert measure(a, 10e-6, 0.0, ["RDELay"], v2=b)["RDELay"] == pytest.approx(0.7e-3, abs=3e-6)
+    r = measure(a, 10e-6, 0.0, ["RDELay", "RPHase"], v2=b)
+    assert r["RDELay"] == pytest.approx(0.7e-3, abs=3e-6) and r["RPHase"] is None
 
 
 def test_half_a_period_gives_plus_t_over_2_and_plus_180_degrees_consistently():
@@ -405,3 +424,22 @@ def test_half_a_period_gives_plus_t_over_2_and_plus_180_degrees_consistently():
     a2 = np.roll(b2, 50)                                          # A lags B by half a period: B first edge is 0.5 ms later
     r2 = measure(b2, 10e-6, 0.0, ["RDELay", "RPHase"], v2=a2)
     assert r2["RDELay"] == pytest.approx(+0.5e-3, abs=2e-6) and r2["RPHase"] == pytest.approx(180.0, abs=0.5)
+
+
+def test_a_folded_falling_phase_uses_the_falling_period():
+    """A: rising period 1.00 ms but falling period 1.04 ms (uneven duty drift); B falls 0.52 ms before A's first fall:
+    the fold and the phase must both use the falling period 1.04 ms, so FDELay = +0.52 ms and FPHase = +180 deg,
+    not -186.8 (which dividing by the rising period would give)."""
+    n, dt = 1200, 10e-6
+    t = np.arange(n) * dt * 1e3                                         # ms
+    a = np.zeros(n)
+    for rise, fall in [(0.5, 1.1), (1.5, 2.14), (2.5, 3.18), (3.5, 4.22), (4.5, 5.26), (5.5, 6.30), (6.5, 7.34)]:
+        a[(t >= rise) & (t < fall)] = 4.0                                # falls at 1.1, 2.14, 3.18 ... (period 1.04)
+    b = np.zeros(n)
+    for k in range(8):                                                   # B falls at 1.1 - 0.52 + 1.04 k = 0.58, 1.62 ...
+        f0 = 0.58 + 1.04 * k
+        b[(t >= f0 - 0.5) & (t < f0)] = 4.0                              # high for 0.5 ms before each fall, rises at f0-0.5
+    r = measure(a, dt, 0.0, ["FDELay", "FPHase"], v2=b)
+    assert r["FDELay"] == pytest.approx(0.52e-3, abs=3e-6)               # exactly half a period folds to +T/2
+    assert r["FPHase"] == pytest.approx(180.0, abs=1.5)
+    assert r["FPHase"] == pytest.approx(r["FDELay"] / 1.04e-3 * 360.0, abs=0.01)    # divided by the falling period

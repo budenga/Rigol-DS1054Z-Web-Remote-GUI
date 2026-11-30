@@ -11,9 +11,9 @@
 
 import { SCOPE_ITEMS, TWO_SOURCE_ITEMS } from './analysis/params.js';
 import { formatSI } from './controls.js';
-import { formatSquared } from './analysis/format.js';
+import { formatSquared, formatDegrees } from './analysis/format.js';
 
-export { formatSquared };
+export { formatSquared, formatDegrees };
 
 /** [item, label, unit, appIsApproximate?]. Order = order in the picker. */
 export const GROUPS = [
@@ -84,7 +84,7 @@ export function formatMeasurement(item, v, current = false) {
     const unit = unitFor(info ? info.unit : '', current);
     if (unit === 'count') return String(Math.round(v));
     if (unit === '%') return `${(v * 100).toFixed(Math.abs(v) < 0.1 ? 2 : 1)} %`;
-    if (unit === '°') return `${v.toFixed(Math.abs(v) < 100 ? 1 : 0)} °`;
+    if (unit === '°') return formatDegrees(v);
     if (unit.includes('²')) return formatSquared(v, unit);
     return formatSI(v, unit);
 }

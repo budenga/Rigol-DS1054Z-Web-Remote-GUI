@@ -360,7 +360,7 @@ def test_csv_and_npz_exports_follow_the_asking_tabs_own_selection(client):
         # the other tab keeps its own: all channels with the file's pair
         assert client.get("/rawview/export.csv", params={**t, "tab": other_tab}).text.splitlines()[0] == "t_s,ch1_V,ch2_V,ch4_A,p_W"
         # an explicit query still wins, and an unknown tab falls back to every channel in volts
-        assert client.get("/rawview/export.csv", params={**t, "tab": tab, "ch": "4", "vi": "1,4"}).text.splitlines()[0] == "t_s,ch4_A,p_W"
+        assert client.get("/rawview/export.csv", params={**t, "tab": tab, "ch": "1,4", "vi": "1,4"}).text.splitlines()[0] == "t_s,ch1_V,ch4_A,p_W"
         assert client.get("/rawview/export.csv", params={**t, "tab": "nope"}).text.splitlines()[0] == "t_s,ch1_V,ch2_V,ch4_V"
         # the .npz records the asking tab's pair (2 = V, 1 = I), the other tab's is the file's (1, 4)
         mine = rf.load(client.get("/rawview/export.npz", params={"rev": rev, "tab": tab}).content, "a.npz")
@@ -372,3 +372,32 @@ def test_csv_and_npz_exports_follow_the_asking_tabs_own_selection(client):
         none = rf.load(client.get("/rawview/export.npz", params={"rev": rev, "tab": tab}).content, "c.npz")
         assert (none.v_ch, none.i_ch) == (None, None)
         assert an.load_npz(io.BytesIO(client.get("/rawview/export.npz", params={"rev": rev, "tab": tab}).content)).n == 20_000
+
+
+def test_csv_export_rules_for_hidden_channels_and_an_empty_selection(client):
+    data = to_bytes(make())                                        # CH1, CH2, CH4 with the pair (1, 4)
+    with client.websocket_connect("/ws") as ws:
+        for _ in range(4):
+            ws.receive_text()
+        client.post("/rawview/import", params={"name": "s.npz"}, content=data)
+        recv_until(ws, lambda m: m.get("type") == "rawview_meta")
+        st = recv_until(ws, lambda m: m.get("type") == "rawview_state")["data"]
+        tab, rev = st["tab"], st["rev"]
+        q = {"t0": 0.0, "t1": 1e-4, "rev": rev, "tab": tab}
+        # the tab hides CH4, the I channel of its pair: the p column is left out (it needs both V and I columns)
+        ws.send_text(json.dumps({"type": "rawview_config", "visible": [1, 2]}))
+        recv_until(ws, lambda m: m.get("type") == "rawview_state")
+        assert client.get("/rawview/export.csv", params=q).text.splitlines()[0] == "t_s,ch1_V,ch2_V"
+        # with both V and I shown, p_W comes back
+        ws.send_text(json.dumps({"type": "rawview_config", "visible": [1, 4]}))
+        recv_until(ws, lambda m: m.get("type") == "rawview_state")
+        assert client.get("/rawview/export.csv", params=q).text.splitlines()[0] == "t_s,ch1_V,ch4_A,p_W"
+        # no channel shown: refused, not silently every channel
+        ws.send_text(json.dumps({"type": "rawview_config", "visible": []}))
+        recv_until(ws, lambda m: m.get("type") == "rawview_state")
+        r = client.get("/rawview/export.csv", params=q)
+        assert r.status_code == 400 and "No channel is shown" in r.json()["error"]
+        # an explicit request that contradicts itself is refused too
+        r = client.get("/rawview/export.csv", params={"t0": 0, "t1": 1e-4, "ch": "1,2", "vi": "1,4"})
+        assert r.status_code == 400 and "also exported" in r.json()["error"]
+        assert client.get("/rawview/export.csv", params={"t0": 0, "t1": 1e-4, "ch": "7"}).status_code == 400

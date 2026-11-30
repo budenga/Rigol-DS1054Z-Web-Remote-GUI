@@ -253,6 +253,7 @@ async def rawview_export_csv(t0: float | None = None, t1: float | None = None,
         return _err(413, f"Window has {hi - lo + 1:,} samples; CSV export is limited to "
                          f"{an.MAX_CSV_EXPORT:,}. Narrow the window.")
     cfg = _rawview.config_of(tab)
+    explicit_pair = bool(vi)
     try:
         chans = [int(x) for x in ch.split(",") if x.strip()] if ch else (list(cfg.visible) if cfg else None)
         pair = tuple(int(x) for x in vi.split(",")) if vi else (cfg.pair if cfg else None)
@@ -260,6 +261,14 @@ async def rawview_export_csv(t0: float | None = None, t1: float | None = None,
             raise ValueError
     except ValueError:
         return _err(400, "ch must be a list of channel numbers and vi a pair of different channels of the file")
+    if chans is not None and not chans:
+        return _err(400, "No channel is shown in this tab; show at least one channel to export")
+    if chans is not None and any(c not in mc.channels for c in chans):
+        return _err(400, f"ch must name channels of the file ({mc.ch_list})")
+    if pair is not None and chans is not None and any(c not in chans for c in pair):
+        if explicit_pair:
+            return _err(400, "vi must name channels that are also exported (they are the V and I of the p column)")
+        pair = None              # the tab's own pair has a hidden channel: no p_W column (it needs both V and I columns)
     name = f"DS1054Z_rawview_{_stamp(mc)}.csv"
     return StreamingResponse(
         _rawview.csv_iter(a, b, chans, pair), media_type="text/csv",

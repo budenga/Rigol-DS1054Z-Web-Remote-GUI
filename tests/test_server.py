@@ -255,3 +255,39 @@ def test_changing_the_app_selection_recomputes_the_capture_on_screen(client):
         ws.send_text(json.dumps({"type": "app_params", "items": []}))                 # nothing changed: silent
         settle(ws)
         assert not [c for c in appmod._fake.commands if c.upper().startswith(":MEAS")]
+
+
+def test_a_rejected_power_analysis_import_leaves_the_server_state_untouched(client):
+    import io as _io
+    import json as _json
+    from rigol import analysis as an
+    rng = np.random.default_rng(1)
+    raw = rng.integers(1, 255, 50, dtype=np.uint8)
+    pre = an.WaveformPreamble(0, 2, 50, 1, 1e-3, 0.0, 0, 0.1, 0, 125)
+    cap = an._build(1, 1.0, "raw", 1, 4, 0.0, 1e-3, raw, raw, pre, pre, {}, {})
+    buf = _io.BytesIO()
+    an.save_npz(cap, buf)
+    good = buf.getvalue()
+    meta = _json.loads(str(np.load(_io.BytesIO(good))["meta_json"]))
+    z = np.load(_io.BytesIO(good))
+
+    def with_meta(**changes):
+        m = dict(meta, **changes)
+        out = _io.BytesIO()
+        np.savez(out, meta_json=np.array(_json.dumps(m)), raw_v=z["raw_v"], raw_i=z["raw_i"])
+        return out.getvalue()
+
+    r = client.post("/analysis/import", params={"name": "ok.npz"}, content=good)
+    assert r.status_code == 200
+    svc = appmod._analysis
+    before = (svc.current, svc.rev, svc.hold, svc.v_ch, svc.i_ch)
+    with client.websocket_connect("/ws") as ws:
+        drain_initial(ws)
+        recv_until(ws, lambda m: m.get("type") == "analysis_meta")
+        for name, payload in {"ts nan": with_meta(ts=float("nan")), "dt text": with_meta(dt="x"),
+                              "dt null": with_meta(dt=None), "t0 text": with_meta(t0="x"),
+                              "id text": with_meta(id="a"), "v_ch 9": with_meta(v_ch=9)}.items():
+            r = client.post("/analysis/import", params={"name": "bad.npz"}, content=payload)
+            assert r.status_code == 400, (name, r.status_code)
+            assert (svc.current, svc.rev, svc.hold, svc.v_ch, svc.i_ch) == before, name
+        settle(ws)                                                     # nothing was half-announced to the browser

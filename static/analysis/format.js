@@ -81,6 +81,13 @@ export function formatSquared(value, unit) {
     return `${text} ${unit}`;
 }
 
+/** Degrees: one decimal below 100, none above ("108.0 °", "1188 °"). */
+export function formatDegrees(value) {
+    if (value === null || value === undefined || Number.isNaN(value)) return 'n/a';
+    if (!Number.isFinite(value)) return value > 0 ? '+∞ °' : '−∞ °';
+    return `${value.toFixed(Math.abs(value) < 100 ? 1 : 0)} °`;
+}
+
 export function formatInt(value) {
     if (value === null || value === undefined || Number.isNaN(value)) return 'n/a';
     return Math.round(value).toLocaleString('en-US');

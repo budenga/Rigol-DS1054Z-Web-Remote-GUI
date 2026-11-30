@@ -73,7 +73,7 @@ Open `http://localhost:8082` (the default port) in any browser on the network.
 
 ## Scope view: measurements
 
-The **Measurements** panel shows one row per chosen measurement and one column per displayed channel. **Choose…** opens the picker: all 37 DS1054Z measurements in five groups (Voltage 15, Time 10, Count 4, Delay & phase 4, Other 4), each with a checkbox and an **App / Scope** switch, plus a *Default source* for the ones you do not override. The two-source items (rise/fall delay and phase) take a "CHa → CHb" pair.
+The **Measurements** panel shows one row per chosen measurement and one column per displayed channel. **Choose…** opens the picker: all 37 DS1054Z measurements in five groups (Voltage 15, Time 10, Count 4, Delay & phase 4, Other 4), each with a checkbox and an **App / Scope** switch, plus a *Default source* for the ones you do not override. The two-source items (rise/fall delay and phase) take a "CHa → CHb" pair: the delay is folded into half a period when both channels run at the same frequency (within 5 %), otherwise it is the time to the second channel's first like-polarity edge at or after the first's; the phase (delay / period × 360°) exists only in the first case and shows "—" otherwise.
 
 | Source | How | Speed |
 |---|---|---|

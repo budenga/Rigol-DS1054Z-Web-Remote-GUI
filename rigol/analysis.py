@@ -501,6 +501,8 @@ def check_preamble(d, ch) -> WaveformPreamble:
         raise AnalysisError(f"Malformed preamble for CH{ch}: {exc}") from exc
     for name in ("xinc", "xorig", "yinc", "yorig", "fmt", "typ", "points", "count", "xref", "yref"):
         check_number(getattr(p, name), f"{name} of CH{ch}")
+    if p.yinc == 0:
+        raise AnalysisError(f"yinc of CH{ch} must not be zero")
     return p
 
 
@@ -553,6 +555,14 @@ def load_npz(path_or_file) -> AnalysisCapture:
                 f"Unsupported .npz version {meta.get('version') if isinstance(meta, dict) else '?'}"
             )
         try:
+            dt, t0 = check_number(meta["dt"], "dt"), check_number(meta["t0"], "t0")
+            ts = check_number(meta.get("ts") or 0.0, "ts")
+            cap_id = meta.get("id", 0)
+            if isinstance(cap_id, bool) or not isinstance(cap_id, int):
+                raise AnalysisError("id must be an integer")
+            sp, mm = meta.get("scope_params"), meta.get("meta")
+            if sp is not None and not isinstance(sp, dict) or mm is not None and not isinstance(mm, dict):
+                raise AnalysisError("scope_params and meta must be objects")
             vk, ik = ("raw_v", "raw_i") if {"raw_v", "raw_i"} <= names else (
                 f"raw_ch{meta.get('v_ch')}", f"raw_ch{meta.get('i_ch')}")   # saved with channels=
             if {vk, ik} <= names and "pre_v" in meta:
@@ -560,13 +570,11 @@ def load_npz(path_or_file) -> AnalysisCapture:
                 pi_ = check_preamble(meta["pre_i"], "I")
                 raw_v = check_array(z, vk, "raw")
                 raw_i = check_array(z, ik, "raw")
-                cap = _build(meta["id"], meta["ts"], "npz", meta["v_ch"], meta["i_ch"],
-                             meta["t0"], meta["dt"], raw_v, raw_i, pv, pi_,
-                             meta.get("scope_params"), meta.get("meta"))
+                cap = _build(cap_id, ts, "npz", meta["v_ch"], meta["i_ch"],
+                             t0, dt, raw_v, raw_i, pv, pi_, sp, mm)
             elif {"v", "i"} <= names:
-                cap = from_arrays(meta["id"], meta["ts"], "npz", meta["v_ch"], meta["i_ch"],
-                                  meta["t0"], meta["dt"], check_array(z, "v", "float"), check_array(z, "i", "float"),
-                                  meta.get("scope_params"), meta.get("meta"))
+                cap = from_arrays(cap_id, ts, "npz", meta["v_ch"], meta["i_ch"],
+                                  t0, dt, check_array(z, "v", "float"), check_array(z, "i", "float"), sp, mm)
             else:
                 raise AnalysisError("The .npz has neither raw_v/raw_i nor v/i arrays")
         except KeyError as exc:

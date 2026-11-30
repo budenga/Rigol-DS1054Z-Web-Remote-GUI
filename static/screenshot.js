@@ -71,7 +71,8 @@ export function initScreenshot() {
 
 let _rawBusy = false;
 let _rawReq = null;                   // id of the Save RAW this tab started; other tabs' reads are not ours
-let _reconnected = false;             // the socket just reopened: the next acq_state tells if our read is still running
+let _lostTimer = 0;                   // after a reconnect: if none of our own progress arrives, the read is gone
+let _progressSinceReconnect = true;   // a raw_dump_progress with our request id arrived since the last reconnect
 let _acq = null;
 
 function _initSaveRaw() {
@@ -82,6 +83,7 @@ function _initSaveRaw() {
     btn.addEventListener('click', () => {
         if (btn.disabled) return;
         _rawBusy = true;
+        _progressSinceReconnect = true;
         _rawReq = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
         _setRawProgress(text, bar, box, 'Reading RAW memory…', 0);
         if (!sendMessage({ type: 'raw_save', req: _rawReq })) {
@@ -94,30 +96,39 @@ function _initSaveRaw() {
     document.getElementById('raw-save-cancel').addEventListener('click', () => {
         sendMessage({ type: 'raw_cancel' });
     });
+    const lost = () => {                  // our read is not running any more and no file is coming
+        clearTimeout(_lostTimer);
+        if (!_rawBusy) return;
+        _rawBusy = false;
+        _rawReq = null;
+        box.hidden = true;
+        _renderRawButton(btn);
+        toast('The RAW read finished while the connection was down. Open it with "Open last Save RAW" in the RAW viewer.', 'warn', 12000);
+    };
     on('acq_state', (s) => {
         _acq = s;
-        if (_reconnected) {                // the first state after a reconnect says whether our read is still running
-            _reconnected = false;
-            if (_rawBusy && !s.busy_raw) {
-                _rawBusy = false;
-                _rawReq = null;
-                box.hidden = true;
-                toast('The RAW read ended while the connection was down. If it finished, open it with "Open last Save RAW" in the RAW viewer.', 'warn', 12000);
-            }
-        }
+        // After a reconnect our read counts as alive only once a progress message with our request id arrives
+        // (a busy scope may be someone else's read). A state that says "not busy" ends the wait at once.
+        if (_rawBusy && !_progressSinceReconnect && !s.busy_raw) lost();
         _renderRawButton(btn);
     });
     on('ws_open', () => {                 // keep our request id: a read still running will report to it
-        _reconnected = true;
+        if (!_rawBusy) return;
+        _progressSinceReconnect = false;
+        clearTimeout(_lostTimer);
+        _lostTimer = setTimeout(() => { if (!_progressSinceReconnect) lost(); }, 10000);
     });
     on('raw_dump_end', (d) => {           // refused, failed or cancelled: no file follows
         if (d.req !== _rawReq) return;
+        clearTimeout(_lostTimer);
         _rawBusy = false;
         box.hidden = true;
         _renderRawButton(btn);
     });
     on('raw_dump_progress', (d) => {
         if (!_rawBusy || d.req !== _rawReq) return;
+        _progressSinceReconnect = true;
+        clearTimeout(_lostTimer);
         const idx = Math.max(0, (d.channels || []).indexOf(d.ch));
         const nch = Math.max(1, (d.channels || []).length);
         const frac = Math.min(1, (idx + d.done / d.total) / nch);
@@ -126,6 +137,7 @@ function _initSaveRaw() {
     });
     on('raw_dump_done', async (d) => {
         if (d.req !== _rawReq) return;             // another tab started it: that tab downloads, this one does not
+        clearTimeout(_lostTimer);
         _rawBusy = false;
         _rawReq = null;
         box.hidden = true;

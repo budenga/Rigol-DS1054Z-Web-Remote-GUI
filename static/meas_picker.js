@@ -14,6 +14,14 @@ function _esc(s) {
     return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 }
 
+/** Item-specific tooltips (the SCPI name is the default). */
+const HELP = {
+    RDELAY: 'Delay from the first rising edge of the first channel to the second\'s. Folded into half a period when both run at the same frequency (within 5 %).',
+    FDELAY: 'Delay from the first falling edge of the first channel to the second\'s. Folded into half a period when both run at the same frequency (within 5 %).',
+    RPHASE: 'Phase = delay / period * 360 deg. Shown only when the second channel runs at the first one\'s frequency (within 5 %); otherwise — (no common period).',
+    FPHASE: 'Phase = delay / period * 360 deg. Shown only when the second channel runs at the first one\'s frequency (within 5 %); otherwise — (no common period).',
+};
+
 const SRC_HELP = {
     app: 'Computed by the app from the captured points: instant.',
     scope: 'Read from the scope (:MEAS:ITEM?): the exact Rigol value, ~0.4 s per item and channel.',
@@ -57,7 +65,7 @@ export function initMeasPicker(api) {
                     </span>` : '';
                 parts.push(`<li class="mp-row${e ? ' on' : ''}" data-item="${_esc(item)}">
                     <label class="mp-check"><input type="checkbox" ${e ? 'checked' : ''}>
-                        <span class="mp-name" title="${_esc(item)}">${_esc(label)}</span></label>
+                        <span class="mp-name" title="${_esc(HELP[item.toUpperCase()] || item)}">${_esc(label)}</span></label>
                     <span class="mp-unit">${_esc(unit === 'count' ? '#' : unit)}${approx}</span>
                     ${pair}
                     ${hs ? '' : `<div class="segmented small mp-src" role="radiogroup" aria-label="Source of ${_esc(label)}">
