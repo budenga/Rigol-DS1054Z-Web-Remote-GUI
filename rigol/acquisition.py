@@ -442,8 +442,7 @@ class AcquisitionManager:
             mdep=mdep, tdiv=tdiv, toff=toff,
             params_pending=bool(scope_specs), params_total=len(scope_specs),
         )
-        cap.app_params = await asyncio.to_thread(
-            compute_app_params, cap, list(self.app_params_provider()))
+        cap.app_params = await self._app_params_for(cap)
         self.last_capture = cap
         self.last_ts = cap.ts
         if last:
@@ -464,13 +463,21 @@ class AcquisitionManager:
             await self._read_scope_params(cap, scope_specs)
         return cap
 
+    async def _app_params_for(self, cap: ScreenCapture) -> dict:
+        """App-side values for ``cap``; a bug in the engine must never cost the image."""
+        try:
+            return await asyncio.to_thread(compute_app_params, cap, list(self.app_params_provider()))
+        except Exception:
+            log.exception("app measurements failed")
+            return {}
+
     async def refresh_app_params(self) -> None:
         """The app-side selection changed: recompute it for the capture on screen (no scope
         traffic) and tell the clients, so a newly ticked measurement shows at once."""
         cap = self.last_capture
         if cap is None:
             return
-        new = await asyncio.to_thread(compute_app_params, cap, list(self.app_params_provider()))
+        new = await self._app_params_for(cap)
         if new == cap.app_params or self.last_capture is not cap:
             return
         cap.app_params = new

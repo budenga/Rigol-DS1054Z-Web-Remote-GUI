@@ -508,3 +508,19 @@ def test_app_only_selection_sends_no_scope_queries():
             assert cap["app_params"]["VPP,CHAN1"] > 0 and cap["params_pending"] is False
             assert not [c for c in fake.commands if c.upper().startswith(":MEAS")]
     run(go())
+
+
+def test_a_failing_app_measurement_does_not_cost_the_image(monkeypatch):
+    def boom(cap, specs):
+        raise RuntimeError("bug in the engine")
+    monkeypatch.setattr(acq, "compute_app_params", boom)
+
+    async def go():
+        async with scope_stack() as (fake, scope):
+            sink = Sink()
+            m = AcquisitionManager(scope, sink, app_params_provider=lambda: ["VPP,CHAN1"])
+            await m.command("single")
+            await wait_for(lambda: not m.armed)
+            assert sink.of_type("capture")[0]["data"]["app_params"] == {}
+            assert not sink.of_type("error")
+    run(go())
