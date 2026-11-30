@@ -221,3 +221,19 @@ def test_save_raw_while_running_gives_a_warning_and_no_file(client):
         assert not [m for m in got if isinstance(m, dict) and m.get("type") == "raw_dump_done"]
     assert client.get("/scope/raw.npz").status_code == 404
     assert appmod._manager.busy_raw is False
+
+
+def test_app_params_message_is_validated_and_unioned_across_tabs(client):
+    with client.websocket_connect("/ws") as a, client.websocket_connect("/ws") as b:
+        drain_initial(a)
+        drain_initial(b)
+        a.send_text(json.dumps({"type": "app_params", "items": ["VPP,CHAN1", "VPP,CHAN9", "x;y", 5]}))
+        b.send_text(json.dumps({"type": "app_params", "items": ["VMAX,CHAN4", "VPP,CHAN1"]}))
+        b.send_text(json.dumps({"type": "app_params", "items": "not a list"}))     # ignored
+        settle(a)
+        settle(b)
+        a.send_text(json.dumps({"type": "acq", "cmd": "single"}))
+        cap = recv_until(a, lambda m: m.get("type") == "capture")["data"]
+        assert sorted(cap["app_params"]) == ["VMAX,CHAN4", "VPP,CHAN1"]
+        assert cap["params_pending"] is False
+        assert cap["app_params"]["VMAX,CHAN4"] > 1

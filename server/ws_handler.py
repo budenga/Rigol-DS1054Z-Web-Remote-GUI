@@ -25,6 +25,7 @@ import math
 from fastapi import WebSocket, WebSocketDisconnect
 
 from rigol.acquisition import AcquisitionManager, valid_param_spec
+from rigol.measure import valid_app_spec
 from rigol.transport import TransportError
 from .analysis_service import AnalysisService
 from .hub import ClientHub, ClientSession
@@ -32,6 +33,7 @@ from .hub import ClientHub, ClientSession
 log = logging.getLogger(__name__)
 
 MAX_PARAMS = 200
+MAX_APP_PARAMS = 600        # 37 items x 4 channels, plus two-source pairs
 
 
 def _num(x, default=None):
@@ -115,6 +117,10 @@ async def _dispatch(session, manager, analysis, msg: dict) -> None:
         items = msg.get("items")
         if isinstance(items, list):
             session.params = [p for p in items[:MAX_PARAMS] if valid_param_spec(p)]
+    elif t == "app_params":
+        items = msg.get("items")
+        if isinstance(items, list):
+            session.app_params = [p for p in items[:MAX_APP_PARAMS] if valid_app_spec(p)]
     elif t == "raw_config":
         n = _num(msg.get("mdep"))
         if n is not None:

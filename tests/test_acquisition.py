@@ -366,8 +366,6 @@ def test_capture_is_broadcast_before_the_slow_scope_measurements():
             await wait_for(lambda: sink.of_type("capture"))
             # the image is out while no :MEAS:ITEM? has been answered yet
             assert not sink.of_type("capture_params_progress")
-            assert not [c for c in fake.commands if c.upper().startswith(":MEAS")] \
-                or len(sink.of_type("capture_params_progress")) == 0
             await wait_for(lambda: sink.of_type("capture_params"))
             prog = [p["data"] for p in sink.of_type("capture_params_progress")]
             assert [p["done"] for p in prog] == [1, 2, 3] and {p["total"] for p in prog} == {3}
@@ -469,4 +467,44 @@ def test_save_raw_is_refused_while_armed_or_busy():
             await m.dump_raw()
             assert "already in progress" in sink.of_type("error")[-1]["msg"]
             assert m.busy_raw is True                      # not cleared by the refused call
+    run(go())
+
+
+def test_app_values_come_with_the_capture_and_agree_with_the_scope():
+    specs = ["VMAX,CHAN1", "VMIN,CHAN1", "VPP,CHAN4", "VAVG,CHAN1", "VRMS,CHAN4",
+             "PERiod,CHAN1", "RDelay,CHAN1,CHAN4", "VAMP,CHAN2", "VTOP,MATH"]
+
+    async def go():
+        async with scope_stack() as (fake, scope):
+            sink = Sink()
+            m = AcquisitionManager(scope, sink, lambda: specs, app_params_provider=lambda: specs + ["bad"])
+            await m.command("single")
+            await wait_for(lambda: sink.of_type("capture_params"))
+            cap = sink.of_type("capture")[0]["data"]
+            app = cap["app_params"]
+            assert list(app) == specs                        # no round trip needed, "bad" dropped
+            scope_vals = sink.of_type("capture_params")[0]["data"]["scope_params"]
+            for k in specs:
+                if k.endswith("MATH"):
+                    continue                                 # the app does not measure MATH
+                if app[k] is None:
+                    assert scope_vals[k] is None, k
+                else:
+                    assert scope_vals[k] == pytest.approx(app[k], rel=1e-5, abs=1e-9), k
+            assert app["VMAX,CHAN1"] > app["VMIN,CHAN1"] and app["VPP,CHAN4"] > 2
+            assert app["VAMP,CHAN2"] is None                 # CH2 is not displayed: not in the capture
+            assert app["VTOP,MATH"] is None                  # MATH is not measured by the app
+    run(go())
+
+
+def test_app_only_selection_sends_no_scope_queries():
+    async def go():
+        async with scope_stack(meas_delay_s=0.3) as (fake, scope):
+            sink = Sink()
+            m = AcquisitionManager(scope, sink, app_params_provider=lambda: ["VPP,CHAN1"])
+            await m.command("single")
+            await wait_for(lambda: not m.armed)
+            cap = sink.of_type("capture")[0]["data"]
+            assert cap["app_params"]["VPP,CHAN1"] > 0 and cap["params_pending"] is False
+            assert not [c for c in fake.commands if c.upper().startswith(":MEAS")]
     run(go())

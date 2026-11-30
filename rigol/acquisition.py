@@ -25,7 +25,7 @@ import time
 from typing import Any, Awaitable, Callable, Protocol
 
 from .capture import ScreenCapture
-from .measure import compute_app_params, valid_app_spec  # noqa: F401  (valid_app_spec re-exported)
+from .measure import compute_app_params
 from .raw_reader import RawCancelled, RawReadError, RawResult, read_raw
 from .scope import CHANNELS, DS1054Z, scpi_is_query
 from .transport import TransportError

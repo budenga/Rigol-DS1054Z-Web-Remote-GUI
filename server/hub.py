@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from fastapi import WebSocket
 
 from rigol.acquisition import valid_param_spec
+from rigol.measure import valid_app_spec
 
 log = logging.getLogger(__name__)
 
@@ -19,6 +20,7 @@ SEND_TIMEOUT_S = 5.0
 class ClientSession:
     ws: WebSocket
     params: list[str] = field(default_factory=list)       # this client's scope parameter selection
+    app_params: list[str] = field(default_factory=list)   # specs this client wants computed by the app
     cmd_queue: asyncio.Queue = field(default_factory=asyncio.Queue)
     pending: dict = field(default_factory=dict)            # latest analysis_window / analysis_view
     wake: asyncio.Event = field(default_factory=asyncio.Event)
@@ -65,6 +67,14 @@ class ClientHub:
         for s in self.sessions:
             for p in s.params:
                 if valid_param_spec(p):
+                    out[p] = None
+        return list(out)
+
+    def app_params_union(self) -> list[str]:
+        out: dict[str, None] = {}
+        for s in self.sessions:
+            for p in s.app_params:
+                if valid_app_spec(p):
                     out[p] = None
         return list(out)
 

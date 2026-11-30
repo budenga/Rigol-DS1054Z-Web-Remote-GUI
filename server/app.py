@@ -80,7 +80,8 @@ async def lifespan(app: FastAPI):
     log.info("State synced")
 
     _hub = ClientHub()
-    _manager = AcquisitionManager(_scope, _hub, params_provider=_hub.params_union)
+    _manager = AcquisitionManager(_scope, _hub, params_provider=_hub.params_union,
+                                  app_params_provider=_hub.app_params_union)
     _analysis = AnalysisService(_hub, raw_pending=lambda: _manager.then_raw)
     _manager.raw_channels_provider = lambda: [_analysis.v_ch, _analysis.i_ch]
     _manager.capture_listeners.append(_analysis.on_screen_capture)
