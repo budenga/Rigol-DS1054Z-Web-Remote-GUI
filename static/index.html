@@ -26,6 +26,7 @@
     <div class="segmented" id="view-switch" role="tablist" aria-label="View">
         <button role="tab" data-view="scope" aria-selected="true">Scope</button>
         <button role="tab" data-view="analysis" aria-selected="false">Power analysis</button>
+        <button role="tab" data-view="rawview" aria-selected="false">RAW viewer</button>
     </div>
 
     <div class="acq-group">
@@ -118,7 +119,14 @@
 
         <!-- Measurements -->
         <div class="panel-section">
-            <div class="panel-section-title">Measurements</div>
+            <div class="panel-section-title meas-title">
+                <span>Measurements</span>
+                <button class="btn" id="meas-choose" aria-haspopup="dialog" title="Choose which of the 37 measurements to show, and whether the app or the scope measures them">Choose…</button>
+            </div>
+            <div class="meas-progress" id="meas-progress" hidden role="status">
+                <span class="mono" id="meas-progress-text"></span>
+                <span class="bar"><i id="meas-progress-bar"></i></span>
+            </div>
             <div id="meas-container">
                 <table class="meas-table" id="meas-table">
                     <thead>
@@ -703,6 +711,12 @@
                 <button class="btn" id="btn-screenshot-gray">Save Screenshot (grayscale)</button>
                 <button class="btn" id="btn-save-canvas">Save Canvas</button>
                 <button class="btn" id="btn-save-csv">Save Data (CSV)</button>
+                <button class="btn" id="btn-save-raw" title="Read the full memory of every enabled channel from the stopped scope and save it as .npz (also opens in Power analysis)">Save RAW (.npz)</button>
+            </div>
+            <div class="raw-save-status" id="raw-save-status" hidden>
+                <span class="mono" id="raw-save-text"></span>
+                <span class="bar"><i id="raw-save-bar"></i></span>
+                <button class="btn" id="raw-save-cancel">Cancel</button>
             </div>
         </div>
 
@@ -774,17 +788,96 @@
         <div class="an-bottom">
             <section class="card" id="an-results" aria-label="Results">
                 <div class="card-title"><span>Results</span><span class="meta" id="an-results-meta"></span></div>
+                <div class="meas-progress" id="an-meas-progress" hidden role="status">
+                    <span class="mono" id="an-meas-progress-text"></span>
+                    <span class="bar"><i id="an-meas-progress-bar"></i></span>
+                </div>
                 <table class="results-table"><tbody id="an-results-body"></tbody></table>
                 <div class="note-dim" id="an-results-note"></div>
             </section>
             <section class="card" id="an-params" aria-label="Parameters">
                 <div class="card-title"><span>Parameters</span><button class="btn" id="an-add-btn" aria-haspopup="dialog">Add parameter</button></div>
                 <ul class="param-list" id="an-param-list"></ul>
+                <div class="note-dim" id="an-cost" title="Union of the Scope view and the Power analysis view: a spec chosen in both is read once."></div>
                 <div class="note-dim">Image: parameters drawn on the plot and in the PNG. * = scope measurement over the whole screen.</div>
             </section>
         </div>
     </div>
 </section>
+
+<!-- ═══ RAW viewer: every channel of a saved .npz ═══ -->
+<section class="analysis-view" id="view-rawview" hidden aria-label="RAW viewer">
+
+    <div class="an-toolbar">
+        <div class="field">
+            <button class="btn" id="rv-open">Open…</button>
+            <input type="file" id="rv-file" accept=".csv,.npz" hidden>
+            <button class="btn" id="rv-open-last" hidden title="Open the last Save RAW read of the Scope view">Open last Save RAW</button>
+        </div>
+        <div class="field" id="rv-chips" role="group" aria-label="Channels shown"></div>
+        <div class="field">
+            <button class="btn pill-btn" id="rv-pair-btn" aria-haspopup="dialog" title="Choose the voltage and current channels (adds the P = v·i lane)">V: · I: </button>
+        </div>
+        <div class="field">
+            <label for="rv-ithr">I threshold</label>
+            <input class="input num" id="rv-ithr" value="1" inputmode="decimal" aria-label="Current threshold in amps">
+            <span class="unit">A</span>
+        </div>
+        <div class="field">
+            <button class="btn" id="rv-meas-btn" aria-haspopup="dialog" title="Measurements computed by the app on the A–B window">Measurements…</button>
+        </div>
+    </div>
+
+    <div class="an-plot-wrap" id="rv-plot-wrap">
+        <canvas id="rv-canvas" tabindex="0" aria-label="Channel plot"></canvas>
+        <div class="an-badges"><span class="badge" id="rv-info" hidden></span></div>
+        <div class="empty-state" id="rv-empty">
+            <b>No file open</b>
+            <span>Open a <b style="display:inline">.npz</b> saved by the app (Scope → Save RAW, Power analysis → Save .npz, or the CLI <code>raw-data</code>) or the app’s CSV export.</span>
+            <span><button class="btn primary" id="rv-empty-open">Open…</button></span>
+        </div>
+    </div>
+
+    <div class="an-under">
+        <span class="field cursor-field"><label class="a" for="rv-t0">t0</label><input class="input time" id="rv-t0" aria-label="Window start"></span>
+        <span class="field cursor-field"><label class="b" for="rv-t1">t1</label><input class="input time" id="rv-t1" aria-label="Window end"></span>
+        <button class="btn" id="rv-all" title="A">Window = all</button>
+        <button class="btn" id="rv-zoomwin" title="Z">Zoom to window</button>
+        <button class="btn" id="rv-resetzoom">Reset zoom</button>
+        <span class="spacer"></span>
+        <button class="btn" id="rv-png">PNG</button>
+        <button class="btn" id="rv-png-print" title="Light theme, for printing">PNG (print)</button>
+        <button class="btn" id="rv-csv" title="CSV of the window only (visible channels)">CSV</button>
+        <button class="btn" id="rv-npz" title="All channels, bit-exact">Save .npz</button>
+    </div>
+
+    <div class="an-side">
+        <div class="an-bottom">
+            <section class="card" aria-label="Channel results">
+                <div class="card-title"><span>Channels</span><span class="meta" id="rv-results-meta"></span></div>
+                <table class="rv-table" id="rv-ch-table"></table>
+                <div class="note-dim" id="rv-note"></div>
+            </section>
+            <section class="card" id="rv-power-card" aria-label="Power" hidden>
+                <div class="card-title"><span>Power</span><span class="meta" id="rv-power-meta"></span></div>
+                <table class="results-table"><tbody id="rv-power-body"></tbody></table>
+            </section>
+            <section class="card" id="rv-meas-card" aria-label="Measurements" hidden>
+                <div class="card-title"><span>Measurements (app, A–B window)</span></div>
+                <table class="meas-table rv-meas" id="rv-meas-table"><thead></thead><tbody></tbody></table>
+                <div class="note-dim" id="rv-meas-note"></div>
+            </section>
+        </div>
+    </div>
+</section>
+
+<div class="popover" id="rv-pair-pop" role="dialog" aria-label="Voltage and current channels">
+    <h3>P = v·i</h3>
+    <div class="row"><label for="rv-vch">Voltage</label><select class="select" id="rv-vch"></select></div>
+    <div class="row"><label for="rv-ich">Current</label><select class="select" id="rv-ich"></select></div>
+    <div class="actions"><button class="btn" id="rv-pair-off">None</button><button class="btn primary" id="rv-pair-apply">Apply</button></div>
+</div>
+<div class="popover meas-pop" id="rv-meas-pop" role="dialog" aria-label="Choose measurements"></div>
 
 <!-- Popovers (opened by analysis/view.js and analysis/params.js) -->
 <div class="popover" id="an-chan-pop" role="dialog" aria-label="Channels">
@@ -795,6 +888,7 @@
         <select class="select" id="an-ich"><option value="1">CH1</option><option value="2">CH2</option><option value="3">CH3</option><option value="4" selected>CH4</option></select></div>
     <div class="actions"><button class="btn primary" id="an-chan-apply">Apply</button></div>
 </div>
+<div class="popover meas-pop" id="meas-pop" role="dialog" aria-label="Choose measurements"></div>
 <div class="popover" id="an-add-pop" role="dialog" aria-label="Add parameter"></div>
 <div class="popover" id="an-csv-pop" role="dialog" aria-label="Choose channels of the file">
     <h3>Which channels?</h3>

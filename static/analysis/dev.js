@@ -4,7 +4,7 @@
  */
 
 import { getSelection, refreshParams } from './params.js';
-import { updateMeasurements } from '../measurements.js';
+import { devShowWorstCase } from '../measurements.js';
 
 const SCENARIOS = {
     'normal-demo': 'Demo data (normal)',
@@ -13,7 +13,8 @@ const SCENARIOS = {
     'zero-window': 'Worst case: zero-length window',
     'extreme': 'Worst case: huge / tiny values',
     'many-params': 'Worst case: 30+ parameters, long names',
-    'scope-extreme': 'Worst case: scope view measurements',
+    'scope-extreme': 'Worst case: scope view, 37 items x 4 channels',
+    'scope-pending': 'Scope view: scope measurements pending (loading bar)',
 };
 
 function emptyStats(n) {
@@ -116,10 +117,9 @@ export function initDev({ inject, plot }) {
             refreshParams();
             inject({ m: mm, env, st, sp });
         } else if (id === 'scope-extreme') {
-            updateMeasurements({
-                'FREQuency,CHAN1': 1.2345e308, 'PERiod,CHAN1': 1e-300, 'VPP,CHAN1': -9.9999e99, 'VRMS,CHAN1': 0,
-                'VMAX,CHAN4': 123456789.123, 'VMIN,CHAN4': -1e-15, 'VPP,CHAN2': null, 'VRMS,CHAN3': NaN,
-            });
+            devShowWorstCase();
+        } else if (id === 'scope-pending') {
+            devShowWorstCase({ pending: true });
         }
         plot().draw();
     });

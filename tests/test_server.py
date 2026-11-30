@@ -17,6 +17,7 @@ def client(monkeypatch):
     monkeypatch.setattr(appmod, "FAKE_PORT", 0)
     monkeypatch.setattr(appmod, "FAKE_WAIT", (0.05, 0.1))
     monkeypatch.setattr(appmod, "FAKE_THROUGHPUT", None)
+    monkeypatch.setattr(appmod, "FAKE_MEAS_DELAY", 0.0)
     with TestClient(appmod.app) as c:
         yield c
 
@@ -61,14 +62,21 @@ def test_single_capture_over_websocket_two_tabs_see_the_same(client):
         mb = recv_until(b, lambda m: m.get("type") == "capture", collect=got_b)
         assert ma["data"]["id"] == mb["data"]["id"] == 1
         assert ma["data"]["coherent"] and ma["data"]["channels"] == [1, 4]
-        assert list(ma["data"]["scope_params"]) == ["VAVG,CHAN1"]       # invalid spec dropped
+        assert ma["data"]["params_total"] == 1 and ma["data"]["params_pending"]   # invalid spec dropped
+        cp = recv_until(a, lambda m: m.get("type") == "capture_params", collect=got_a)
+        assert cp["data"]["id"] == 1 and list(cp["data"]["scope_params"]) == ["VAVG,CHAN1"]
         frames = [x for x in got_a if isinstance(x, bytes)]
         assert len(frames) == 2
         magic, ch, cid = struct.unpack_from("<BBI", frames[0])
         assert (magic, ch, cid) == (0x43, 1, 1) and len(frames[0]) == 6 + 44 + 1200
         # analysis follows the capture
-        meta = recv_until(a, lambda m: m.get("type") == "analysis_meta")
+        meta = next(m for m in got_a if isinstance(m, dict) and m.get("type") == "analysis_meta")
         assert meta["data"]["source"] == "screen" and meta["data"]["n"] == 1200
+        # the analysis capture follows the late scope values (Power analysis parameter table)
+        assert list(appmod._analysis.current.scope_params) == ["VAVG,CHAN1"]
+        # ... and shows the image before the scope values arrive (image first)
+        types = [m["type"] for m in got_a if isinstance(m, dict)]
+        assert types.index("analysis_meta") < types.index("capture_params")
 
 
 def test_analysis_window_and_view_and_export(client):
@@ -164,3 +172,122 @@ def test_hold_keeps_current_capture(client):
         m2 = recv_until(ws, lambda m: m.get("type") == "analysis_meta")["data"]
         assert m2["id"] == 2 and m2["rev"] > m1["rev"]
         settle(ws)
+
+
+# --- Save RAW from the Scope view (Phase 2) -------------------------------------------
+
+def test_save_raw_after_single_capture_downloads_every_enabled_channel(client):
+    from rigol import analysis as an
+    import io
+    with client.websocket_connect("/ws") as ws:
+        drain_initial(ws)
+        ws.send_text(json.dumps({"type": "control", "cmd": "set_channel_display",
+                                 "args": {"ch": 2, "on": True}}))
+        ws.send_text(json.dumps({"type": "acq", "cmd": "single"}))
+        recv_until(ws, lambda m: m.get("type") == "capture")
+        # wait until the scope has stopped and the app is no longer armed
+        recv_until(ws, lambda m: m.get("type") == "acq_state" and not m["data"]["armed"]
+                   and m["data"]["trig_status"] == "STOP")
+        ws.send_text(json.dumps({"type": "raw_save"}))
+        got = []
+        done = recv_until(ws, lambda m: m.get("type") == "raw_dump_done", collect=got)["data"]
+        prog = [m["data"] for m in got if isinstance(m, dict) and m.get("type") == "raw_dump_progress"]
+        assert prog and prog[-1]["done"] == prog[-1]["total"] and prog[0]["channels"] == [1, 2, 4]
+        assert done["channels"] == [1, 2, 4] and done["n"] > 1200
+        r = client.get("/scope/raw.npz", params={"id": done["id"]})
+        assert r.status_code == 200 and "DS1054Z_raw_" in r.headers["content-disposition"]
+        z = np.load(io.BytesIO(r.content))
+        fake = appmod._fake
+        for ch in (1, 2, 4):
+            assert np.array_equal(z[f"raw_ch{ch}"], fake.expected_raw(ch, raw=True))
+        cap = an.load_npz(io.BytesIO(r.content))            # Power analysis -> Open...
+        assert (cap.v_ch, cap.i_ch, cap.n) == (1, 4, done["n"])
+        # a stale id is refused, and the scope is free again
+        assert client.get("/scope/raw.npz", params={"id": done["id"] + 1}).status_code == 409
+        assert appmod._manager.busy_raw is False
+
+
+def test_save_raw_while_running_gives_a_warning_and_no_file(client):
+    with client.websocket_connect("/ws") as ws:
+        drain_initial(ws)
+        assert client.get("/scope/raw.npz").status_code == 404
+        ws.send_text(json.dumps({"type": "acq", "cmd": "free"}))
+        settle(ws)
+        ws.send_text(json.dumps({"type": "raw_save"}))
+        got = []
+        recv_until(ws, lambda m: m.get("type") == "raw_dump_end", collect=got)
+        toasts = [m for m in got if isinstance(m, dict) and m.get("type") == "toast"]
+        assert toasts and "Stop the scope first" in toasts[0]["msg"] and toasts[0]["level"] == "warn"
+        assert not [m for m in got if isinstance(m, dict) and m.get("type") == "raw_dump_done"]
+    assert client.get("/scope/raw.npz").status_code == 404
+    assert appmod._manager.busy_raw is False
+
+
+def test_app_params_message_is_validated_and_unioned_across_tabs(client):
+    with client.websocket_connect("/ws") as a, client.websocket_connect("/ws") as b:
+        drain_initial(a)
+        drain_initial(b)
+        a.send_text(json.dumps({"type": "app_params", "items": ["VPP,CHAN1", "VPP,CHAN9", "x;y", 5]}))
+        b.send_text(json.dumps({"type": "app_params", "items": ["VMAX,CHAN4", "VPP,CHAN1"]}))
+        b.send_text(json.dumps({"type": "app_params", "items": "not a list"}))     # ignored
+        settle(a)
+        settle(b)
+        a.send_text(json.dumps({"type": "acq", "cmd": "single"}))
+        cap = recv_until(a, lambda m: m.get("type") == "capture")["data"]
+        assert sorted(cap["app_params"]) == ["VMAX,CHAN4", "VPP,CHAN1"]
+        assert cap["params_pending"] is False
+        assert cap["app_params"]["VMAX,CHAN4"] > 1
+
+
+def test_changing_the_app_selection_recomputes_the_capture_on_screen(client):
+    with client.websocket_connect("/ws") as ws:
+        drain_initial(ws)
+        ws.send_text(json.dumps({"type": "app_params", "items": ["VPP,CHAN1"]}))
+        ws.send_text(json.dumps({"type": "acq", "cmd": "single"}))
+        cap = recv_until(ws, lambda m: m.get("type") == "capture")["data"]
+        # a new item is ticked after the capture: its value arrives without a new capture or scope query
+        ws.send_text(json.dumps({"type": "app_params", "items": ["VPP,CHAN1", "VMAX,CHAN1", "bad"]}))
+        upd = recv_until(ws, lambda m: m.get("type") == "capture_app_params")["data"]
+        assert upd["id"] == cap["id"] and list(upd["app_params"]) == ["VPP,CHAN1", "VMAX,CHAN1"]
+        assert upd["app_params"]["VPP,CHAN1"] == cap["app_params"]["VPP,CHAN1"]
+        ws.send_text(json.dumps({"type": "app_params", "items": []}))                 # master switch off
+        assert recv_until(ws, lambda m: m.get("type") == "capture_app_params")["data"]["app_params"] == {}
+        ws.send_text(json.dumps({"type": "app_params", "items": []}))                 # nothing changed: silent
+        settle(ws)
+        assert not [c for c in appmod._fake.commands if c.upper().startswith(":MEAS")]
+
+
+def test_a_rejected_power_analysis_import_leaves_the_server_state_untouched(client):
+    import io as _io
+    import json as _json
+    from rigol import analysis as an
+    rng = np.random.default_rng(1)
+    raw = rng.integers(1, 255, 50, dtype=np.uint8)
+    pre = an.WaveformPreamble(0, 2, 50, 1, 1e-3, 0.0, 0, 0.1, 0, 125)
+    cap = an._build(1, 1.0, "raw", 1, 4, 0.0, 1e-3, raw, raw, pre, pre, {}, {})
+    buf = _io.BytesIO()
+    an.save_npz(cap, buf)
+    good = buf.getvalue()
+    meta = _json.loads(str(np.load(_io.BytesIO(good))["meta_json"]))
+    z = np.load(_io.BytesIO(good))
+
+    def with_meta(**changes):
+        m = dict(meta, **changes)
+        out = _io.BytesIO()
+        np.savez(out, meta_json=np.array(_json.dumps(m)), raw_v=z["raw_v"], raw_i=z["raw_i"])
+        return out.getvalue()
+
+    r = client.post("/analysis/import", params={"name": "ok.npz"}, content=good)
+    assert r.status_code == 200
+    svc = appmod._analysis
+    before = (svc.current, svc.rev, svc.hold, svc.v_ch, svc.i_ch)
+    with client.websocket_connect("/ws") as ws:
+        drain_initial(ws)
+        recv_until(ws, lambda m: m.get("type") == "analysis_meta")
+        for name, payload in {"ts nan": with_meta(ts=float("nan")), "dt text": with_meta(dt="x"),
+                              "dt null": with_meta(dt=None), "t0 text": with_meta(t0="x"),
+                              "id text": with_meta(id="a"), "v_ch 9": with_meta(v_ch=9)}.items():
+            r = client.post("/analysis/import", params={"name": "bad.npz"}, content=payload)
+            assert r.status_code == 400, (name, r.status_code)
+            assert (svc.current, svc.rev, svc.hold, svc.v_ch, svc.i_ch) == before, name
+        settle(ws)                                                     # nothing was half-announced to the browser

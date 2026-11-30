@@ -25,6 +25,7 @@ import time
 from typing import Any, Awaitable, Callable, Protocol
 
 from .capture import ScreenCapture
+from .measure import compute_app_params
 from .raw_reader import RawCancelled, RawReadError, RawResult, read_raw
 from .scope import CHANNELS, DS1054Z, scpi_is_query
 from .transport import TransportError
@@ -77,10 +78,12 @@ class AcquisitionManager:
         sink: Sink,
         params_provider: Callable[[], list[str]] = lambda: [],
         raw_channels_provider: Callable[[], list[int]] = lambda: [1, 4],
+        app_params_provider: Callable[[], list[str]] = lambda: [],
     ):
         self.scope = scope
         self.sink = sink
-        self.params_provider = params_provider
+        self.params_provider = params_provider            # specs the scope must measure (:MEAS:ITEM?)
+        self.app_params_provider = app_params_provider    # specs the app computes (rigol/measure.py)
         self.raw_channels_provider = raw_channels_provider
 
         self.mode = "single"
@@ -88,6 +91,8 @@ class AcquisitionManager:
         self.then_raw = False
         self.capture_count = 0
         self.last_capture: ScreenCapture | None = None
+        self.dump_count = 0
+        self.last_dump: tuple | None = None     # (id, ts, RawResult) of the last "Save RAW"
         self.last_ts: float | None = None
         self.prev_run_state: bool | None = None
         self.busy_raw = False
@@ -95,6 +100,8 @@ class AcquisitionManager:
         self.raw_mdep = 600_000
 
         self.capture_listeners: list[Callable[[ScreenCapture], Awaitable[None]]] = []
+        # called when the scope-measured values of a capture have been read (or the read stopped)
+        self.params_listeners: list[Callable[[ScreenCapture], Awaitable[None]]] = []
         self.raw_listeners: list[Callable[[RawResult, ScreenCapture], Awaitable[None]]] = []
         # called with the screen capture when the RAW part of a RAW capture could not be done
         self.raw_failed_listeners: list[Callable[[ScreenCapture], Awaitable[None]]] = []
@@ -304,7 +311,7 @@ class AcquisitionManager:
         if t and not t.done():
             t.cancel()
             await asyncio.gather(t, return_exceptions=True)
-        self.busy_raw = False
+            self.busy_raw = False          # a "Save RAW" read (no task) clears it itself, when it stops
 
     async def read_screen_now(self) -> None:
         """Snapshot the screen without stopping (free mode)."""
@@ -409,6 +416,13 @@ class AcquisitionManager:
 
     async def snapshot(self, coherent: bool, mode: str | None = None,
                        last: bool = False) -> ScreenCapture:
+        """Read the screen, broadcast it, *then* read the scope measurements.
+
+        The image (frames + ``capture``) goes out as soon as the waveforms are read; the
+        values that need ``:MEAS:ITEM?`` (~0.4 s each) follow in ``capture_params``. The
+        scope stays stopped meanwhile, and a Repeat re-arm waits for them, so they belong to
+        the same acquisition as the image.
+        """
         scope = self.scope
         channels = scope.enabled_channels()
         if not channels:
@@ -416,20 +430,22 @@ class AcquisitionManager:
         data = {}
         for ch in channels:
             data[ch] = await scope.get_waveform(ch)
-        params: dict[str, float | None] = {}
-        for spec in self.params_provider():
-            if valid_param_spec(spec):
-                params[spec] = await scope.get_measurement_spec(spec)
         srate = await scope.get_sample_rate()
         mdep = await scope.get_memory_depth()
         tdiv = await scope.get_timebase_scale()
         toff = await scope.get_timebase_offset()
+        scope_specs = [s for s in dict.fromkeys(self.params_provider()) if valid_param_spec(s)]
         self.capture_count += 1
         cap = ScreenCapture(
             id=self.capture_count, ts=time.time(), mode=mode or self.mode,
             coherent=coherent, channels=channels, data=data, srate=srate,
-            mdep=mdep, tdiv=tdiv, toff=toff, scope_params=params,
+            mdep=mdep, tdiv=tdiv, toff=toff,
+            params_pending=bool(scope_specs), params_total=len(scope_specs),
+            clipped={ch: payload.count(0) + payload.count(255) for ch, (payload, _p) in data.items()},
+            settings={ch: {"scale": scope.state.channels[ch].scale, "probe": scope.state.channels[ch].probe,
+                           "coupling": scope.state.channels[ch].coupling} for ch in channels},
         )
+        cap.app_params = await self._app_params_for(cap)
         self.last_capture = cap
         self.last_ts = cap.ts
         if last:
@@ -446,7 +462,65 @@ class AcquisitionManager:
             except Exception:
                 log.exception("capture listener failed")
         await self.publish()
+        if scope_specs:
+            await self._read_scope_params(cap, scope_specs)
         return cap
+
+    async def _app_params_for(self, cap: ScreenCapture) -> dict:
+        """App-side values for ``cap``; a bug in the engine must never cost the image."""
+        try:
+            return await asyncio.to_thread(compute_app_params, cap, list(self.app_params_provider()))
+        except Exception:
+            log.exception("app measurements failed")
+            return {}
+
+    async def refresh_app_params(self) -> None:
+        """The app-side selection changed: recompute it for the capture on screen (no scope
+        traffic) and tell the clients, so a newly ticked measurement shows at once."""
+        cap = self.last_capture
+        if cap is None:
+            return
+        new = await self._app_params_for(cap)
+        if new == cap.app_params or self.last_capture is not cap:
+            return
+        cap.app_params = new
+        await self.sink.broadcast_json(
+            {"type": "capture_app_params", "data": {"id": cap.id, "app_params": new}})
+
+    async def _read_scope_params(self, cap: ScreenCapture, specs: list[str]) -> None:
+        """Query the scope for ``specs``; always ends with a ``capture_params`` message.
+
+        Cancelling (or a link error) mid-way still sends what was read, with
+        ``partial: true``, so the UI never keeps waiting for values that will not come.
+        """
+        t0 = time.monotonic()
+        total = len(specs)
+        complete = False
+        try:
+            for n, spec in enumerate(specs, 1):
+                cap.scope_params[spec] = await self.scope.get_measurement_spec(spec)
+                eta = (time.monotonic() - t0) / n * (total - n)
+                await self.sink.broadcast_json({
+                    "type": "capture_params_progress",
+                    "data": {"id": cap.id, "done": n, "total": total, "eta_s": round(eta, 1)},
+                })
+            complete = True
+        except TransportError as exc:
+            # The image is already on screen: a link problem now only costs the remaining measurements.
+            # The capture stays, Repeat goes on (the next arm reports it if the link is really gone).
+            log.warning("scope measurements incomplete: %s", exc)
+            await self._toast("Scope measurements incomplete (the link to the scope failed)", "warn")
+        finally:
+            cap.params_pending = False
+            for fn in list(self.params_listeners):      # server state first, then the clients
+                try:
+                    await fn(cap)
+                except Exception:
+                    log.exception("params listener failed")
+            msg: dict = {"id": cap.id, "scope_params": dict(cap.scope_params)}
+            if not complete:
+                msg["partial"] = True
+            await self.sink.broadcast_json({"type": "capture_params", "data": msg})
 
     # ------------------------------------------------------------------- RAW
 
@@ -474,6 +548,70 @@ class AcquisitionManager:
             log.exception("raw_capture crashed")
             await self._error(str(exc))
         await self.publish()
+
+    async def dump_raw(self, req=None) -> None:
+        """Read the whole RAW memory of every enabled channel of the *stopped* scope.
+
+        The memory then holds the acquisition shown in the Scope view. The result is kept in
+        ``last_dump`` and fetched over HTTP (``/scope/raw.npz``). Never raises. Every outcome
+        ends with ``raw_dump_done`` (success) or ``raw_dump_end`` (refused / failed / cancelled); both
+        echo ``req`` (the id the requesting tab sent) so only that tab downloads the file.
+        """
+        res = await self._dump_raw(req)
+        if res is None:
+            await self.sink.broadcast_json({"type": "raw_dump_end", "data": {"ok": False, "req": req}})
+            return
+        for w in res.warnings:
+            await self._toast(w, "warn")
+        self.dump_count += 1
+        self.last_dump = (self.dump_count, time.time(), res)
+        await self.sink.broadcast_json({
+            "type": "raw_dump_done",
+            "data": {"id": self.dump_count, "n": res.n, "channels": res.channels,
+                     "seconds": round(res.seconds, 3), "bytes_per_s": round(res.bytes_per_s), "req": req},
+        })
+
+    async def _dump_raw(self, req=None) -> RawResult | None:
+        if self.busy_raw:
+            await self._error("A RAW read is already in progress")
+            return None
+        if self.armed:
+            await self._toast("Waiting for a trigger: wait for the capture or cancel first", "warn")
+            return None
+        self.busy_raw = True                 # claim the scope before the first await
+        self._raw_cancel.clear()
+        try:
+            if await self.scope.get_trigger_status() != "STOP":
+                await self._toast("Stop the scope first (Single or Stop), so the memory "
+                                  "holds the capture on screen", "warn")
+                return None
+            channels = self.scope.enabled_channels()
+            if not channels:
+                await self._error("No channel is enabled on the scope")
+                return None
+            await self.publish()
+
+            async def progress(ch: int, done: int, total: int, eta: float) -> None:
+                await self.sink.broadcast_json({
+                    "type": "raw_dump_progress",
+                    "data": {"ch": ch, "channels": channels, "done": done, "total": total,
+                             "eta_s": round(eta, 1), "req": req},
+                })
+
+            return await read_raw(self.scope, channels, None, progress, self._raw_cancel)
+        except RawCancelled:
+            await self._toast("RAW read cancelled")
+        except (RawReadError, TransportError) as exc:
+            await self._error(f"RAW read failed: {exc}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.exception("dump_raw crashed")
+            await self._error(f"Internal error: {exc}")
+        finally:
+            self.busy_raw = False
+            await self.publish()
+        return None
 
     async def _apply_raw_mdep(self) -> None:
         """Set the memory depth before arming (scope in RUN) and read it back."""

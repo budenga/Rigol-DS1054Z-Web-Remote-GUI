@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import math
 import time
@@ -81,6 +82,12 @@ class AnalysisService:
             await self.hub.broadcast_json({"type": "toast", "level": "warn", "msg": str(exc)})
             return
         await self._set_current(ac, ("screen", cap))
+
+    async def on_capture_params(self, cap: ScreenCapture) -> None:
+        """The scope-measured values of ``cap`` were read after its image was shown: keep the
+        displayed analysis capture (if it was built from ``cap``) in step, silently (no new rev)."""
+        if self.current is not None and self.src and self.src[0] == "screen" and self.src[1] is cap:
+            self.current.scope_params = dict(cap.scope_params)
 
     async def on_raw_failed(self, cap: ScreenCapture) -> None:
         """The RAW part failed: show the screen capture rather than a stale one (unless held)."""
@@ -214,6 +221,10 @@ class AnalysisService:
             self.csv = parsed
         else:
             raise an.AnalysisError("Unsupported file type; use .csv or .npz")
+        try:                      # nothing may fail after the server state changed: check what gets broadcast first
+            json.dumps(cap.summary(), allow_nan=False)
+        except (ValueError, TypeError) as exc:
+            raise an.AnalysisError(f"The file holds values that cannot be shown: {exc}") from exc
         self.v_ch, self.i_ch = cap.v_ch, cap.i_ch
         self.hold = True
         await self._set_current(cap)

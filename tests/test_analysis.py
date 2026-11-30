@@ -1,6 +1,7 @@
 """Analysis engine tests. Golden values come from a real 24 V capture (tests/fixtures)."""
 
 import io
+import json
 import math
 from pathlib import Path
 
@@ -207,6 +208,27 @@ def test_npz_round_trip_bit_exact(tmp_path):
     assert back.v_clip == cap.v_clip and back.i_clip == cap.i_clip
 
 
+def test_npz_with_all_channels_round_trip_and_no_duplicate_v_i(tmp_path):
+    rng = np.random.default_rng(5)
+    raws = {c: rng.integers(0, 256, 3000, dtype=np.uint8) for c in (1, 2, 4)}
+    pres = {1: pre(0.2, -100, 125), 2: pre(0.1, 0, 125), 4: pre(0.5, -50, 125)}
+    cap = an._build(3, 50.0, "raw", 1, 4, -0.1, 1e-6, raws[1], raws[4], pres[1], pres[4], {}, {})
+    with_all = tmp_path / "all.npz"
+    an.save_npz(cap, with_all, channels={c: (raws[c], pres[c]) for c in raws})
+    z = np.load(with_all)
+    assert sorted(f for f in z.files if f.startswith("raw")) == ["raw_ch1", "raw_ch2", "raw_ch4"]
+    for c in raws:
+        assert np.array_equal(z[f"raw_ch{c}"], raws[c])
+    meta = json.loads(str(z["meta_json"]))
+    assert sorted(meta["channels"]) == ["1", "2", "4"] and meta["channels"]["2"]["yinc"] == 0.1
+    back = an.load_npz(with_all)                    # opens as the V/I pair (Power analysis -> Open)
+    assert back.v.tobytes() == cap.v.tobytes() and back.i.tobytes() == cap.i.tobytes()
+    assert (back.v_ch, back.i_ch, back.n) == (1, 4, 3000)
+    plain = tmp_path / "plain.npz"
+    an.save_npz(cap, plain)
+    assert with_all.stat().st_size < plain.stat().st_size + 3000 * 1.2   # CH2 added, V/I not doubled
+
+
 def test_npz_float_only_capture_round_trip(tmp_path):
     cap = synth(np.array([1.0, np.nan, 3.0], np.float32), np.array([1, 2, 3], np.float32))
     path = tmp_path / "f.npz"
@@ -336,3 +358,49 @@ def test_p_rms_is_rms_of_instantaneous_power():
     s = an.window_stats(cap, *full(cap))
     assert s["p_avg"] == pytest.approx(50.0)
     assert s["p_rms"] == pytest.approx(100.0 / np.sqrt(2))
+
+
+def _npz_bytes(meta_changes=None, **arrays):
+    rng = np.random.default_rng(1)
+    raw_v = rng.integers(1, 255, 50, dtype=np.uint8)
+    raw_i = rng.integers(1, 255, 50, dtype=np.uint8)
+    cap = an._build(1, 1.0, "raw", 1, 4, 0.0, 1e-3, raw_v, raw_i, pre(0.2, 0, 125), pre(0.1, 0, 125), {}, {})
+    buf = io.BytesIO()
+    an.save_npz(cap, buf)
+    z = np.load(io.BytesIO(buf.getvalue()))
+    meta = json.loads(str(z["meta_json"]))
+    meta.update(meta_changes or {})
+    base = {"raw_v": z["raw_v"], "raw_i": z["raw_i"]}
+    base.update(arrays)
+    out = io.BytesIO()
+    np.savez(out, meta_json=np.array(json.dumps(meta)), **base)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("what,payload,match", [
+    ("nan yinc", lambda: _npz_bytes({"pre_v": {**json.loads(str(np.load(io.BytesIO(_npz_bytes()))["meta_json"]))["pre_v"], "yinc": float("nan")}}), "finite number"),
+    ("text yorig", lambda: _npz_bytes({"pre_i": {**json.loads(str(np.load(io.BytesIO(_npz_bytes()))["meta_json"]))["pre_i"], "yorig": "x"}}), "finite number"),
+    ("preamble missing fields", lambda: _npz_bytes({"pre_v": {"fmt": 0}}), "Malformed preamble"),
+    ("float64 raw", lambda: _npz_bytes(raw_v=np.zeros(50)), "uint8"),
+    ("2-d raw", lambda: _npz_bytes(raw_i=np.zeros((5, 10), np.uint8)), "one-dimensional"),
+    ("0-d raw", lambda: _npz_bytes(raw_v=np.array(3, np.uint8)), "one-dimensional"),
+    ("dt infinite", lambda: _npz_bytes({"dt": float("inf")}), "time base|finite"),
+    ("t0 nan", lambda: _npz_bytes({"t0": float("nan")}), "time base|finite"),
+    ("dt text", lambda: _npz_bytes({"dt": "x"}), "dt must be"),
+    ("dt null", lambda: _npz_bytes({"dt": None}), "dt must be"),
+    ("t0 text", lambda: _npz_bytes({"t0": "x"}), "t0 must be"),
+    ("ts nan", lambda: _npz_bytes({"ts": float("nan")}), "ts must be"),
+    ("ts text", lambda: _npz_bytes({"ts": "now"}), "ts must be"),
+    ("id text", lambda: _npz_bytes({"id": "a"}), "integer"),
+    ("id float", lambda: _npz_bytes({"id": 1.5}), "integer"),
+    ("yinc zero", lambda: _npz_bytes({"pre_v": {**json.loads(str(np.load(io.BytesIO(_npz_bytes()))["meta_json"]))["pre_v"], "yinc": 0}}), "must not be zero"),
+    ("scope_params list", lambda: _npz_bytes({"scope_params": [1]}), "objects"),
+])
+def test_power_analysis_npz_import_validates_like_the_raw_viewer(what, payload, match):
+    with pytest.raises(an.AnalysisError, match=match):
+        an.load_npz(io.BytesIO(payload()))
+
+
+def test_a_valid_npz_still_loads_after_the_stricter_checks():
+    cap = an.load_npz(io.BytesIO(_npz_bytes()))
+    assert cap.n == 50 and cap.v.shape == (50,) and cap.i.shape == (50,)

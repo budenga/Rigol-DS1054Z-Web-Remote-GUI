@@ -44,8 +44,11 @@ def test_single_capture_is_coherent_and_leaves_scope_stopped():
             assert fake.mode == "STOP" and m.capture_count == 1
             cap = sink.of_type("capture")[0]["data"]
             assert cap["coherent"] is True and cap["channels"] == [1, 4]
-            assert set(cap["scope_params"]) == {"VAVG,CHAN1", "MARea,MATH"}
-            assert cap["scope_params"]["VAVG,CHAN1"] == pytest.approx(22.9, abs=0.3)
+            assert cap["scope_params"] == {} and cap["params_pending"] and cap["params_total"] == 2
+            cp = sink.of_type("capture_params")[0]["data"]
+            assert cp["id"] == cap["id"] and "partial" not in cp
+            assert set(cp["scope_params"]) == {"VAVG,CHAN1", "MARea,MATH"}
+            assert cp["scope_params"]["VAVG,CHAN1"] == pytest.approx(22.9, abs=0.3)
             fr = frames(sink)[cap["id"]]
             for ch in (1, 4):                       # both channels from the same acquisition
                 assert np.array_equal(np.frombuffer(fr[ch], np.uint8), fake.expected_raw(ch, raw=False))
@@ -343,4 +346,243 @@ def test_run_that_never_ends_still_counts_as_hijack():
             await m.command("single")
             await wait_for(lambda: m.mode == "free" and not m.armed, timeout=8)
             assert m.capture_count == 0
+    run(go())
+
+
+# --- image first, scope measurements after (Phase 1) ---------------------------------
+
+def _order(sink):
+    return [m["type"] for m in sink.json if m["type"] in
+            ("capture", "capture_params_progress", "capture_params")]
+
+
+def test_capture_is_broadcast_before_the_slow_scope_measurements():
+    async def go():
+        async with scope_stack(meas_delay_s=0.2) as (fake, scope):
+            sink = Sink()
+            specs = ["VAVG,CHAN1", "VMAX,CHAN1", "VMIN,CHAN4"]
+            m = AcquisitionManager(scope, sink, lambda: specs)
+            await m.command("single")
+            await wait_for(lambda: sink.of_type("capture"))
+            # the image is out while no :MEAS:ITEM? has been answered yet
+            assert not sink.of_type("capture_params_progress")
+            await wait_for(lambda: sink.of_type("capture_params"))
+            prog = [p["data"] for p in sink.of_type("capture_params_progress")]
+            assert [p["done"] for p in prog] == [1, 2, 3] and {p["total"] for p in prog} == {3}
+            assert prog[0]["eta_s"] > 0 and prog[-1]["eta_s"] == 0
+            assert _order(sink) == ["capture"] + ["capture_params_progress"] * 3 + ["capture_params"]
+            cp = sink.of_type("capture_params")[0]["data"]
+            assert list(cp["scope_params"]) == specs and "partial" not in cp
+            assert m.last_capture.scope_params == cp["scope_params"]
+            await wait_for(lambda: not m.armed)
+    run(go())
+
+
+def test_capture_without_scope_specs_has_no_pending_state():
+    async def go():
+        async with scope_stack(meas_delay_s=0.2) as (fake, scope):
+            sink = Sink()
+            m = AcquisitionManager(scope, sink)
+            await m.command("single")
+            await wait_for(lambda: not m.armed)
+            cap = sink.of_type("capture")[0]["data"]
+            assert cap["params_pending"] is False and cap["params_total"] == 0
+            assert not sink.of_type("capture_params_progress") and not sink.of_type("capture_params")
+            assert not [c for c in fake.commands if c.upper().startswith(":MEAS")]
+    run(go())
+
+
+def test_repeat_rearms_only_after_capture_params(monkeypatch):
+    monkeypatch.setattr(acq, "MIN_REARM_S", 0.0)
+
+    async def go():
+        async with scope_stack(meas_delay_s=0.1, wait_range=(0.0, 0.0)) as (fake, scope):
+            sink = Sink()
+            m = AcquisitionManager(scope, sink, lambda: ["VAVG,CHAN1", "VMAX,CHAN1"])
+            arms = []
+            real = scope.arm_single
+
+            async def arm():
+                arms.append(len(sink.of_type("capture_params")))
+                await real()
+
+            scope.arm_single = arm
+            await m.command("repeat")
+            await wait_for(lambda: m.capture_count >= 3, timeout=20)
+            await m.command("cancel")
+            # the n-th arm happens after n-1 complete capture_params messages
+            assert arms[:3] == [0, 1, 2]
+    run(go())
+
+
+def test_cancel_during_scope_measurements_sends_partial_params():
+    async def go():
+        async with scope_stack(meas_delay_s=0.3) as (fake, scope):
+            sink = Sink()
+            specs = [f"VAVG,CHAN{c}" for c in (1, 4)] + ["VMAX,CHAN1", "VMIN,CHAN1", "VPP,CHAN1"]
+            m = AcquisitionManager(scope, sink, lambda: specs)
+            await m.command("single")
+            await wait_for(lambda: len(sink.of_type("capture_params_progress")) >= 1)
+            await m.command("cancel")
+            cp = sink.of_type("capture_params")
+            assert len(cp) == 1 and cp[0]["data"]["partial"] is True
+            got = cp[0]["data"]["scope_params"]
+            assert 1 <= len(got) < len(specs)
+            assert not m.armed and not m.busy_raw
+    run(go())
+
+
+def test_cancel_mid_save_raw_leaves_the_scope_free():
+    async def go():
+        async with scope_stack(throughput=2e6) as (fake, scope):
+            await scope._w(":STOP")
+            sink = Sink()
+            m = AcquisitionManager(scope, sink)
+            task = asyncio.create_task(m.dump_raw())
+            await wait_for(lambda: sink.of_type("raw_dump_progress"))
+            assert m.busy_raw
+            await m.command("cancel")                      # same path as raw_cancel
+            await asyncio.wait_for(task, 5)
+            assert m.busy_raw is False and m.last_dump is None
+            assert sink.of_type("raw_dump_end") and not sink.of_type("raw_dump_done")
+            assert any("cancelled" in t["msg"] for t in sink.of_type("toast"))
+            # controls are accepted again
+            await m.control("set_channel_scale", {"ch": 1, "val": 2})
+            assert not sink.of_type("error")
+    run(go())
+
+
+def test_save_raw_is_refused_while_armed_or_busy():
+    async def go():
+        async with scope_stack(wait_range=(3, 3)) as (fake, scope):
+            sink = Sink()
+            m = AcquisitionManager(scope, sink)
+            await m.command("single")
+            await wait_for(lambda: m.armed)
+            await m.dump_raw()
+            assert sink.of_type("raw_dump_end") and m.busy_raw is False
+            assert "Waiting for a trigger" in sink.of_type("toast")[-1]["msg"]
+            await m.command("cancel")
+            m.busy_raw = True                              # a RAW read running elsewhere
+            await m.dump_raw()
+            assert "already in progress" in sink.of_type("error")[-1]["msg"]
+            assert m.busy_raw is True                      # not cleared by the refused call
+    run(go())
+
+
+def test_app_values_come_with_the_capture_and_agree_with_the_scope():
+    # Plumbing only: the fake answers :MEAS:ITEM? with the same engine, so this proves delivery and keys, not that the
+    # definitions are right. tests/test_measure.py checks the values against hand-computed expectations.
+    specs = ["VMAX,CHAN1", "VMIN,CHAN1", "VPP,CHAN4", "VAVG,CHAN1", "VRMS,CHAN4",
+             "PERiod,CHAN1", "RDelay,CHAN1,CHAN4", "VAMP,CHAN2", "VTOP,MATH"]
+
+    async def go():
+        async with scope_stack() as (fake, scope):
+            sink = Sink()
+            m = AcquisitionManager(scope, sink, lambda: specs, app_params_provider=lambda: specs + ["bad"])
+            await m.command("single")
+            await wait_for(lambda: sink.of_type("capture_params"))
+            cap = sink.of_type("capture")[0]["data"]
+            app = cap["app_params"]
+            assert list(app) == specs                        # no round trip needed, "bad" dropped
+            scope_vals = sink.of_type("capture_params")[0]["data"]["scope_params"]
+            for k in specs:
+                if k.endswith("MATH"):
+                    continue                                 # the app does not measure MATH
+                if app[k] is None:
+                    assert scope_vals[k] is None, k
+                else:
+                    assert scope_vals[k] == pytest.approx(app[k], rel=1e-5, abs=1e-9), k
+            assert app["VMAX,CHAN1"] > app["VMIN,CHAN1"] and app["VPP,CHAN4"] > 2
+            assert app["VAMP,CHAN2"] is None                 # CH2 is not displayed: not in the capture
+            assert app["VTOP,MATH"] is None                  # MATH is not measured by the app
+    run(go())
+
+
+def test_app_only_selection_sends_no_scope_queries():
+    async def go():
+        async with scope_stack(meas_delay_s=0.3) as (fake, scope):
+            sink = Sink()
+            m = AcquisitionManager(scope, sink, app_params_provider=lambda: ["VPP,CHAN1"])
+            await m.command("single")
+            await wait_for(lambda: not m.armed)
+            cap = sink.of_type("capture")[0]["data"]
+            assert cap["app_params"]["VPP,CHAN1"] > 0 and cap["params_pending"] is False
+            assert not [c for c in fake.commands if c.upper().startswith(":MEAS")]
+    run(go())
+
+
+def test_a_failing_app_measurement_does_not_cost_the_image(monkeypatch):
+    def boom(cap, specs):
+        raise RuntimeError("bug in the engine")
+    monkeypatch.setattr(acq, "compute_app_params", boom)
+
+    async def go():
+        async with scope_stack() as (fake, scope):
+            sink = Sink()
+            m = AcquisitionManager(scope, sink, app_params_provider=lambda: ["VPP,CHAN1"])
+            await m.command("single")
+            await wait_for(lambda: not m.armed)
+            assert sink.of_type("capture")[0]["data"]["app_params"] == {}
+            assert not sink.of_type("error")
+    run(go())
+
+
+def test_clipped_samples_are_counted_per_channel_with_the_capture():
+    async def go():
+        async with scope_stack() as (fake, scope):
+            await scope.set_channel_display(2, True)
+            await scope.set_channel_scale(2, 0.05)            # the 3 V sine is far off the 0.4 V screen
+            sink = Sink()
+            m = AcquisitionManager(scope, sink)
+            await m.command("single")
+            await wait_for(lambda: not m.armed)
+            cap = sink.of_type("capture")[0]["data"]
+            assert cap["clipped"]["2"] > 100 and cap["clipped"]["1"] == 0 and cap["clipped"]["4"] == 0
+            raw = np.frombuffer(frames(sink)[cap["id"]][2], np.uint8)
+            assert cap["clipped"]["2"] == int(np.count_nonzero((raw == 0) | (raw == 255)))
+    run(go())
+
+
+def test_a_link_error_while_reading_scope_measurements_keeps_the_capture_and_repeat_going(monkeypatch):
+    monkeypatch.setattr(acq, "MIN_REARM_S", 0.0)
+    from rigol.transport import TransportError
+
+    async def go():
+        async with scope_stack(wait_range=(0.0, 0.0)) as (fake, scope):
+            sink = Sink()
+            m = AcquisitionManager(scope, sink, lambda: ["VAVG,CHAN1", "VMAX,CHAN1", "VMIN,CHAN1"])
+            real = scope.get_measurement_spec
+            calls = {"n": 0}
+
+            async def flaky(spec):
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise TransportError("link dropped")
+                return await real(spec)
+
+            scope.get_measurement_spec = flaky
+            await m.command("repeat")
+            await wait_for(lambda: m.capture_count >= 3, timeout=20)
+            await m.command("cancel")
+            cps = sink.of_type("capture_params")
+            assert cps[0]["data"]["partial"] is True and list(cps[0]["data"]["scope_params"]) == ["VAVG,CHAN1"]
+            assert "partial" not in cps[1]["data"]                         # the next capture measured fully
+            assert any("incomplete" in t["msg"] for t in sink.of_type("toast"))
+            assert not [e for e in sink.json if e.get("type") == "error"]  # no "Capture failed"
+            assert m.last_capture.id >= 3
+    run(go())
+
+
+def test_the_capture_carries_the_channel_settings_it_was_taken_with():
+    async def go():
+        async with scope_stack() as (fake, scope):
+            sink = Sink()
+            m = AcquisitionManager(scope, sink)
+            await m.command("single")
+            await wait_for(lambda: not m.armed)
+            cap = sink.of_type("capture")[0]["data"]
+            assert cap["settings"]["1"] == {"scale": 1.0, "probe": 1.0, "coupling": "DC"}
+            await scope.set_channel_scale(1, 5.0)                 # changed afterwards: the old capture keeps its own
+            assert m.last_capture.settings[1]["scale"] == 1.0
     run(go())

@@ -160,6 +160,7 @@ class FakeScope:
         throughput: float | None = None,
         trailing: str = "nl",
         seed: int = 1,
+        meas_delay_s: float = 0.0,
     ):
         self.host = host
         self.port = port
@@ -167,6 +168,7 @@ class FakeScope:
         self.prefill_s = prefill_s            # RUN phase after :SING; None = half the screen time
         self.throughput = throughput          # bytes/s for binary blocks, None = unlimited
         self.trailing = trailing              # "nl" | "nlnlz" | "random"
+        self.meas_delay_s = meas_delay_s      # answer time of every :MEAS:ITEM? (real scope: ~0.41 s)
         self._rng = random.Random(seed)
         self._seed_counter = seed * 1000
         self._server: asyncio.AbstractServer | None = None
@@ -309,6 +311,8 @@ class FakeScope:
                 text = line.decode(errors="replace").strip()
                 if text:
                     self.commands.append(text)
+                    if self.meas_delay_s and text.upper().startswith(":MEAS") and "?" in text:
+                        await asyncio.sleep(self.meas_delay_s)
                     try:
                         reply = self.handle(text)
                     except Exception as exc:  # pragma: no cover - defensive
@@ -523,47 +527,37 @@ class FakeScope:
         _, _, _, yinc, yorig, yref, _ = self.preamble(ch, False)
         return ("block", quantize(phys, yinc, yorig, yref).tobytes())
 
-    def _screen_phys(self, src: str) -> np.ndarray | None:
-        n = self.n_eff()
-        idx = (np.arange(SCREEN_POINTS, dtype=np.int64) * n) // SCREEN_POINTS
+    def _screen_volts(self, src: str) -> tuple[np.ndarray, float, float] | None:
+        """(volts with NaN where clipped, dt, t0) of what the scope has on screen for ``src``,
+        converted exactly like the app does from the 1200 NORM bytes (so App == Scope here)."""
+        def one(ch: int) -> np.ndarray:
+            raw = self.expected_raw(ch, raw=False)
+            _, _, _, yinc, yorig, yref, _ = self.preamble(ch, False)
+            v = (raw.astype(np.float32) - np.float32(yorig + yref)) * np.float32(yinc)
+            v[(raw == 0) | (raw == 255)] = np.nan
+            return v
+
+        xinc, xorig = self.preamble(1, False)[:2]
+        on = self._on_channels()
         if src.upper().startswith("MATH"):
-            return self._physical(1, n, self.cap_seed)[idx] * self._physical(4, n, self.cap_seed)[idx]
-        m = re.search(r"(\d)", src)
-        if not m:
-            return None
-        return self._physical(int(m.group(1)), n, self.cap_seed)[idx]
+            return (one(1) * one(4), xinc, xorig) if 1 in on and 4 in on else None
+        m = re.fullmatch(r"CHAN(?:NEL)?([1-4])", src.strip(), re.I)
+        return (one(int(m.group(1))), xinc, xorig) if m and int(m.group(1)) in on else None
 
     def _measure(self, arg: str) -> str:
-        parts = [p.strip() for p in arg.split(",")]
+        """``:MEAS:ITEM? item,src[,src2]`` answered with rigol.measure on the screen data.
+        ``9.9E37`` = not available, ``measure error!`` = undefined for this signal."""
+        from . import measure as mz
+
         na = "9.9E37"
-        if len(parts) < 2:
+        parts = [p.strip() for p in arg.split(",")]
+        item = mz.canonical(parts[0]) if parts else None
+        if item is None or len(parts) not in (2, 3) or (len(parts) == 3) != (item in mz.TWO_SOURCE):
             return na
-        item = parts[0].upper()
-        x = self._screen_phys(parts[1])
-        if x is None:
+        a = self._screen_volts(parts[1])
+        b = self._screen_volts(parts[2]) if len(parts) == 3 else None
+        if a is None or (len(parts) == 3 and b is None):
             return na
-        x = x.astype(np.float64)
-        dt = self._span() / SCREEN_POINTS
-        if item.startswith("VMAX"):
-            val = x.max()
-        elif item.startswith("VMIN"):
-            val = x.min()
-        elif item.startswith("VPP") or item.startswith("VAMP"):
-            val = x.max() - x.min()
-        elif item.startswith("VAVG"):
-            val = x.mean()
-        elif item.startswith("VRMS"):
-            val = float(np.sqrt(np.mean(x * x)))
-        elif item.startswith("VTOP"):
-            val = np.percentile(x, 90)
-        elif item.startswith("VBAS"):
-            val = np.percentile(x, 10)
-        elif item.startswith("MARE"):
-            val = x.sum() * dt
-        elif item.startswith("FREQ") and parts[1].upper().endswith("2"):
-            val = 20.0 / self._span()
-        elif item.startswith("PER") and parts[1].upper().endswith("2"):
-            val = self._span() / 20.0
-        else:
-            return na
-        return f"{val:.6e}"
+        kw = {} if b is None else {"v2": b[0], "dt2": b[1], "t02": b[2]}
+        val = mz.measure(a[0], a[1], a[2], [item], **kw)[item]
+        return "measure error!" if val is None else f"{val:.6e}"

@@ -57,6 +57,37 @@ export function formatFixed(value, unit = '', sig = 4) {
     return `${value.toFixed(_decimals(value, sig))} ${unit}`.trim();
 }
 
+/**
+ * Energy given in mWh / charge given in mAh. From 0.1 upwards they are shown in the fixed unit
+ * ("0.2784 mAh", like the Power analysis table); below that the prefix goes on the base unit
+ * ("66.43 µAh") instead of stacking on the "m" ("66.43 mmAh").
+ */
+export function formatMilli(value, base) {
+    if (value === null || value === undefined || Number.isNaN(value)) return 'n/a';
+    if (!Number.isFinite(value) || value === 0 || Math.abs(value) >= 0.1) return formatFixed(value, `m${base}`);
+    return formatSI(value / 1000, base);
+}
+
+/**
+ * Squared units (V², A²) take no SI prefix: "milli" of a square is 10^-6, not 10^-3, so 2.5e-3 V²
+ * must not read "2.50 mV²". Three significant digits, or an exponent outside 0.01 .. 1000.
+ */
+export function formatSquared(value, unit) {
+    if (value === null || value === undefined || Number.isNaN(value)) return 'n/a';
+    if (!Number.isFinite(value)) return value > 0 ? `+∞ ${unit}` : `−∞ ${unit}`;
+    if (value === 0) return `0 ${unit}`;
+    const a = Math.abs(value);
+    const text = a >= 0.01 && a < 1000 ? value.toPrecision(3) : value.toExponential(2).replace('e+', 'e');
+    return `${text} ${unit}`;
+}
+
+/** Degrees: one decimal below 100, none above ("108.0 °", "1188 °"). */
+export function formatDegrees(value) {
+    if (value === null || value === undefined || Number.isNaN(value)) return 'n/a';
+    if (!Number.isFinite(value)) return value > 0 ? '+∞ °' : '−∞ °';
+    return `${value.toFixed(Math.abs(value) < 100 ? 1 : 0)} °`;
+}
+
 export function formatInt(value) {
     if (value === null || value === undefined || Number.isNaN(value)) return 'n/a';
     return Math.round(value).toLocaleString('en-US');

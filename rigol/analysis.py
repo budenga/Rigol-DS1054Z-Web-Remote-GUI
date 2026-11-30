@@ -31,6 +31,7 @@ from .waveform import WaveformPreamble
 
 BLOCK = 1 << 20
 MAX_CSV_EXPORT = 2_000_000
+MAX_NPZ_UNPACKED = 500_000_000      # bytes of arrays inside an uploaded .npz (4 channels x 24 M points as float32 = 384 MB)
 NPZ_VERSION = 1
 
 
@@ -398,8 +399,14 @@ def _sig5(arr: np.ndarray) -> list:
     return out
 
 
-def envelope(cap: AnalysisCapture, t0: float, t1: float, width: int) -> dict:
-    """min/max per bucket for v, i, p over [t0, t1]; the samples themselves if few."""
+def envelope_lanes(cap, t0: float, t1: float, width: int, lanes: dict) -> dict:
+    """min/max per bucket for each lane over [t0, t1]; the samples themselves if few.
+
+    ``cap`` only needs ``t0``, ``dt``, ``n`` and ``t_end`` (an ``AnalysisCapture`` or a
+    ``rawfile.MultiCapture``); ``lanes`` maps a lane name to ``fn(slice) -> array`` so that
+    derived lanes (p = v*i) are only computed for the window. Output keys: ``<lane>`` (samples
+    mode) or ``<lane>_min`` / ``<lane>_max`` (envelope mode).
+    """
     width = int(max(1, min(width, 4000)))
     a, b = window_indices(cap, t0, t1)
     if b < a:
@@ -407,23 +414,27 @@ def envelope(cap: AnalysisCapture, t0: float, t1: float, width: int) -> dict:
     n_w = b - a + 1
     t_a = cap.t0 + a * cap.dt
     t_b = cap.t0 + b * cap.dt
-    if n_w <= width:
-        sl = slice(a, b + 1)
-        v, i, p = cap.v[sl], cap.i[sl], cap.p[sl]
-        t = (t_a + np.arange(n_w) * cap.dt)
-        return {
-            "mode": "samples", "n": n_w, "t_a": t_a, "t_b": t_b, "width": width,
-            "t": [float(f"{x:.12g}") for x in t.tolist()],
-            "v": _sig5(v), "i": _sig5(i), "p": _sig5(p),
-        }
-    starts = (np.arange(width, dtype=np.int64) * n_w) // width
     sl = slice(a, b + 1)
+    if n_w <= width:
+        t = (t_a + np.arange(n_w) * cap.dt)
+        out = {"mode": "samples", "n": n_w, "t_a": t_a, "t_b": t_b, "width": width,
+               "t": [float(f"{x:.12g}") for x in t.tolist()]}
+        for name, fn in lanes.items():
+            out[name] = _sig5(fn(sl))
+        return out
+    starts = (np.arange(width, dtype=np.int64) * n_w) // width
     out = {"mode": "envelope", "n": n_w, "t_a": t_a, "t_b": t_b, "width": width}
-    for name, arr in (("v", cap.v), ("i", cap.i), ("p", cap.p)):
-        seg = arr[sl]
+    for name, fn in lanes.items():
+        seg = fn(sl)
         out[f"{name}_min"] = _sig5(np.fmin.reduceat(seg, starts))
         out[f"{name}_max"] = _sig5(np.fmax.reduceat(seg, starts))
     return out
+
+
+def envelope(cap: AnalysisCapture, t0: float, t1: float, width: int) -> dict:
+    """min/max per bucket for v, i, p over [t0, t1]; the samples themselves if few."""
+    return envelope_lanes(cap, t0, t1, width, {
+        "v": lambda sl: cap.v[sl], "i": lambda sl: cap.i[sl], "p": lambda sl: cap.p[sl]})
 
 
 # ---------------------------------------------------------------------------
@@ -435,26 +446,98 @@ def _pre_to_dict(p: WaveformPreamble) -> dict:
             ("fmt", "typ", "points", "count", "xinc", "xorig", "xref", "yinc", "yorig", "yref")}
 
 
-def save_npz(cap: AnalysisCapture, path_or_file) -> None:
-    """Compressed .npz. Stores the raw bytes + preambles when known (bit-exact reload)."""
+def save_npz(cap: AnalysisCapture, path_or_file, channels: dict | None = None, pair="auto") -> None:
+    """Compressed .npz. Stores the raw bytes + preambles when known (bit-exact reload).
+
+    ``channels`` ({ch: (raw uint8 array, WaveformPreamble)}) adds every channel of a RAW
+    read as ``raw_ch<n>`` with its preamble in ``meta["channels"]``; ``load_npz`` still
+    opens the file as the V/I pair. ``pair`` (``(v_ch, i_ch)`` or None for "no pair") records whether the
+    V/I channels were really chosen: the RAW viewer only treats them as a pair when the file says so
+    (files without the key are Power analysis files, where they always were).
+    """
     meta = {
         "version": NPZ_VERSION, "id": cap.id, "ts": cap.ts, "source": cap.source,
         "v_ch": cap.v_ch, "i_ch": cap.i_ch, "t0": cap.t0, "dt": cap.dt, "n": cap.n,
         "scope_params": cap.scope_params, "meta": cap.meta,
     }
+    if pair != "auto":
+        meta["pair"] = list(pair) if pair else None
     arrays: dict = {}
     if cap.raw_v is not None and cap.raw_i is not None and cap.pre_v and cap.pre_i:
-        arrays["raw_v"] = cap.raw_v
-        arrays["raw_i"] = cap.raw_i
         meta["pre_v"] = _pre_to_dict(cap.pre_v)
         meta["pre_i"] = _pre_to_dict(cap.pre_i)
+        # V and I that are also stored as raw_ch<n> are not written twice (they would double the file)
+        shared = bool(channels) and channels.get(cap.v_ch, (None,))[0] is cap.raw_v \
+            and channels.get(cap.i_ch, (None,))[0] is cap.raw_i
+        if not shared:
+            arrays["raw_v"] = cap.raw_v
+            arrays["raw_i"] = cap.raw_i
     else:
         arrays["v"] = cap.v
         arrays["i"] = cap.i
+    if channels:
+        meta["channels"] = {}
+        for ch, (raw, pre) in sorted(channels.items()):
+            arrays[f"raw_ch{ch}"] = raw
+            meta["channels"][str(ch)] = _pre_to_dict(pre)
     np.savez_compressed(path_or_file, meta_json=np.array(json.dumps(meta, allow_nan=True)), **arrays)
 
 
+# --- validation shared by the Power analysis and RAW viewer .npz loaders ----------------------
+
+def check_number(x, what: str) -> float:
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+        raise AnalysisError(f"{what} must be a finite number")
+    return float(x)
+
+
+def check_preamble(d, ch) -> WaveformPreamble:
+    """A ``WaveformPreamble`` from the .npz metadata; every field must be a finite number."""
+    if not isinstance(d, dict):
+        raise AnalysisError(f"The preamble of CH{ch} is not an object")
+    try:
+        p = WaveformPreamble(**d)
+    except TypeError as exc:
+        raise AnalysisError(f"Malformed preamble for CH{ch}: {exc}") from exc
+    for name in ("xinc", "xorig", "yinc", "yorig", "fmt", "typ", "points", "count", "xref", "yref"):
+        check_number(getattr(p, name), f"{name} of CH{ch}")
+    if p.yinc == 0:
+        raise AnalysisError(f"yinc of CH{ch} must not be zero")
+    return p
+
+
+def check_array(z, name: str, kind: str) -> np.ndarray:
+    """A 1-D array of the right kind from an opened .npz: ``raw`` = uint8 bytes, ``float`` = floats."""
+    a = z[name]
+    if not isinstance(a, np.ndarray) or a.ndim != 1:
+        raise AnalysisError(f"{name} must be a one-dimensional array")
+    if kind == "raw":
+        if a.dtype != np.uint8:
+            raise AnalysisError(f"{name} must hold bytes (uint8), not {a.dtype}")
+        return a
+    if a.dtype.kind != "f":
+        raise AnalysisError(f"{name} must hold floats, not {a.dtype}")
+    return a.astype(np.float32, copy=False)
+
+
+def check_npz_size(path_or_file) -> None:
+    """Refuse an .npz whose arrays would unpack to more than ``MAX_NPZ_UNPACKED`` bytes (a few KB of
+    compressed zeros can claim gigabytes). Reads only the zip directory. Raises ``AnalysisError``."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path_or_file) as zf:
+            total = sum(i.file_size for i in zf.infolist())
+    except Exception as exc:
+        raise AnalysisError(f"Not a valid .npz file: {exc}") from exc
+    if hasattr(path_or_file, "seek"):
+        path_or_file.seek(0)
+    if total > MAX_NPZ_UNPACKED:
+        raise AnalysisError(
+            f"The .npz would unpack to {total / 1e6:,.0f} MB; the limit is {MAX_NPZ_UNPACKED / 1e6:,.0f} MB")
+
+
 def load_npz(path_or_file) -> AnalysisCapture:
+    check_npz_size(path_or_file)
     try:
         z = np.load(path_or_file, allow_pickle=False)
     except Exception as exc:
@@ -472,26 +555,34 @@ def load_npz(path_or_file) -> AnalysisCapture:
                 f"Unsupported .npz version {meta.get('version') if isinstance(meta, dict) else '?'}"
             )
         try:
-            if {"raw_v", "raw_i"} <= names:
-                pv = WaveformPreamble(**meta["pre_v"])
-                pi_ = WaveformPreamble(**meta["pre_i"])
-                raw_v = np.asarray(z["raw_v"], dtype=np.uint8)
-                raw_i = np.asarray(z["raw_i"], dtype=np.uint8)
-                cap = _build(meta["id"], meta["ts"], "npz", meta["v_ch"], meta["i_ch"],
-                             meta["t0"], meta["dt"], raw_v, raw_i, pv, pi_,
-                             meta.get("scope_params"), meta.get("meta"))
+            dt, t0 = check_number(meta["dt"], "dt"), check_number(meta["t0"], "t0")
+            ts = check_number(meta.get("ts") or 0.0, "ts")
+            cap_id = meta.get("id", 0)
+            if isinstance(cap_id, bool) or not isinstance(cap_id, int):
+                raise AnalysisError("id must be an integer")
+            sp, mm = meta.get("scope_params"), meta.get("meta")
+            if sp is not None and not isinstance(sp, dict) or mm is not None and not isinstance(mm, dict):
+                raise AnalysisError("scope_params and meta must be objects")
+            vk, ik = ("raw_v", "raw_i") if {"raw_v", "raw_i"} <= names else (
+                f"raw_ch{meta.get('v_ch')}", f"raw_ch{meta.get('i_ch')}")   # saved with channels=
+            if {vk, ik} <= names and "pre_v" in meta:
+                pv = check_preamble(meta["pre_v"], "V")
+                pi_ = check_preamble(meta["pre_i"], "I")
+                raw_v = check_array(z, vk, "raw")
+                raw_i = check_array(z, ik, "raw")
+                cap = _build(cap_id, ts, "npz", meta["v_ch"], meta["i_ch"],
+                             t0, dt, raw_v, raw_i, pv, pi_, sp, mm)
             elif {"v", "i"} <= names:
-                cap = from_arrays(meta["id"], meta["ts"], "npz", meta["v_ch"], meta["i_ch"],
-                                  meta["t0"], meta["dt"], z["v"], z["i"],
-                                  meta.get("scope_params"), meta.get("meta"))
+                cap = from_arrays(cap_id, ts, "npz", meta["v_ch"], meta["i_ch"],
+                                  t0, dt, check_array(z, "v", "float"), check_array(z, "i", "float"), sp, mm)
             else:
                 raise AnalysisError("The .npz has neither raw_v/raw_i nor v/i arrays")
         except KeyError as exc:
             raise AnalysisError(f"The .npz is missing field {exc}") from exc
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, AttributeError) as exc:
             raise AnalysisError(f"Malformed data in .npz: {exc}") from exc
-    if cap.n < 2 or not (cap.dt > 0):
-        raise AnalysisError("The .npz has no usable samples (n < 2 or dt <= 0)")
+    if cap.n < 2 or not (cap.dt > 0) or not math.isfinite(cap.dt) or not math.isfinite(cap.t0):
+        raise AnalysisError("The .npz has no usable samples (n < 2, dt <= 0, or a non-finite time base)")
     if cap.v.ndim != 1 or cap.i.ndim != 1:
         raise AnalysisError("The .npz arrays must be one-dimensional")
     if type(cap.v_ch) is not int or type(cap.i_ch) is not int or not (

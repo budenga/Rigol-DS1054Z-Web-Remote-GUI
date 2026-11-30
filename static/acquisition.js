@@ -13,6 +13,7 @@ let _mode = 'single';
 let _source = 'screen';        // 'screen' | 'raw' (set by the Power analysis view)
 let _view = 'scope';
 let _acq = null;
+let _measuring = null;         // {id, done, total}: scope measurements of the last capture still being read
 let _el = {};
 
 export function initAcquisition() {
@@ -40,6 +41,16 @@ export function initAcquisition() {
 
     on('acq_state', (s) => { _acq = s; _renderState(); });
     on('viewchange', (v) => { _view = v; });
+    on('capture', (c) => {
+        _measuring = c.params_pending ? { id: c.id, done: 0, total: c.params_total } : null;
+        _renderState();
+    });
+    on('capture_params_progress', (d) => {
+        if (_measuring && _measuring.id === d.id) { _measuring.done = d.done; _measuring.total = d.total; _renderState(); }
+    });
+    on('capture_params', (d) => {
+        if (_measuring && _measuring.id === d.id) { _measuring = null; _renderState(); }
+    });
     _renderState();
 }
 
@@ -86,7 +97,9 @@ function _renderState() {
     }
     _el.pill.dataset.state = state;
     _el.text.textContent = text;
-    _el.meta.textContent = s && s.capture_count ? `#${s.capture_count} · ${_fmtTime(s.last_ts)}` : '';
+    let meta = s && s.capture_count ? `#${s.capture_count} · ${_fmtTime(s.last_ts)}` : '';
+    if (_measuring && state !== 'offline') meta += `${meta ? ' · ' : ''}measuring ${_measuring.done}/${_measuring.total}`;
+    _el.meta.textContent = meta;
     const armed = !!(s && (s.armed || s.busy_raw));
     _el.cancel.hidden = !armed;
     _el.capture.disabled = !!(s && s.busy_raw);

@@ -14,8 +14,13 @@ import {
     setScreenshotVisible,
     setScreenshotOpacity,
     getChannelData,
+    getChannelStates,
 } from './renderer.js';
+import { composeCanvasPng } from './canvas_export.js';
+import { getMeasurementTable } from './measurements.js';
 import { formatSI } from './controls.js';
+import { on, emit } from './bus.js';
+import { toast } from './toast.js';
 
 let _overlayVisible = false;
 let _currentImg = null;
@@ -59,6 +64,112 @@ export function initScreenshot() {
     });
     document.getElementById('btn-save-canvas').addEventListener('click', _saveCanvas);
     document.getElementById('btn-save-csv').addEventListener('click', _saveCSV);
+    _initSaveRaw();
+}
+
+// --- Save RAW (.npz): the whole memory of every enabled channel of the stopped scope ---
+
+let _rawBusy = false;
+let _rawReq = null;                   // id of the Save RAW this tab started; other tabs' reads are not ours
+let _lostTimer = 0;                   // after a reconnect: if none of our own progress arrives, the read is gone
+let _progressSinceReconnect = true;   // a raw_dump_progress with our request id arrived since the last reconnect
+let _acq = null;
+
+function _initSaveRaw() {
+    const btn = document.getElementById('btn-save-raw');
+    const box = document.getElementById('raw-save-status');
+    const text = document.getElementById('raw-save-text');
+    const bar = document.getElementById('raw-save-bar');
+    btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        _rawBusy = true;
+        _progressSinceReconnect = true;
+        _rawReq = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        _setRawProgress(text, bar, box, 'Reading RAW memory…', 0);
+        if (!sendMessage({ type: 'raw_save', req: _rawReq })) {
+            _rawBusy = false;
+            box.hidden = true;
+            toast('Not connected to the server', 'error');
+        }
+        _renderRawButton(btn);
+    });
+    document.getElementById('raw-save-cancel').addEventListener('click', () => {
+        sendMessage({ type: 'raw_cancel' });
+    });
+    const lost = () => {                  // our read is not running any more and no file is coming
+        clearTimeout(_lostTimer);
+        if (!_rawBusy) return;
+        _rawBusy = false;
+        _rawReq = null;
+        box.hidden = true;
+        _renderRawButton(btn);
+        toast('The RAW read finished while the connection was down. Open it with "Open last Save RAW" in the RAW viewer.', 'warn', 12000);
+    };
+    on('acq_state', (s) => {
+        _acq = s;
+        // After a reconnect our read counts as alive only once a progress message with our request id arrives
+        // (a busy scope may be someone else's read). A state that says "not busy" ends the wait at once.
+        if (_rawBusy && !_progressSinceReconnect && !s.busy_raw) lost();
+        _renderRawButton(btn);
+    });
+    on('ws_open', () => {                 // keep our request id: a read still running will report to it
+        if (!_rawBusy) return;
+        _progressSinceReconnect = false;
+        clearTimeout(_lostTimer);
+        _lostTimer = setTimeout(() => { if (!_progressSinceReconnect) lost(); }, 10000);
+    });
+    on('raw_dump_end', (d) => {           // refused, failed or cancelled: no file follows
+        if (d.req !== _rawReq) return;
+        clearTimeout(_lostTimer);
+        _rawBusy = false;
+        box.hidden = true;
+        _renderRawButton(btn);
+    });
+    on('raw_dump_progress', (d) => {
+        if (!_rawBusy || d.req !== _rawReq) return;
+        _progressSinceReconnect = true;
+        clearTimeout(_lostTimer);
+        const idx = Math.max(0, (d.channels || []).indexOf(d.ch));
+        const nch = Math.max(1, (d.channels || []).length);
+        const frac = Math.min(1, (idx + d.done / d.total) / nch);
+        _setRawProgress(text, bar, box,
+            `Reading RAW… CH${d.ch} ${Math.round(100 * d.done / d.total)} % · ETA ${d.eta_s.toFixed(1)} s`, frac);
+    });
+    on('raw_dump_done', async (d) => {
+        if (d.req !== _rawReq) return;             // another tab started it: that tab downloads, this one does not
+        clearTimeout(_lostTimer);
+        _rawBusy = false;
+        _rawReq = null;
+        box.hidden = true;
+        _renderRawButton(btn);
+        try {
+            const r = await fetch(`/scope/raw.npz?id=${d.id}`);
+            if (!r.ok) {
+                let msg = `Save RAW failed (${r.status})`;
+                try { msg = (await r.json()).error || msg; } catch { /* not JSON */ }
+                toast(msg, 'error');
+                return;
+            }
+            _downloadBlob(await r.blob(), _rawFilename());
+            const mb = (d.bytes_per_s / 1e6).toFixed(2);
+            toast(`RAW saved: ${d.n.toLocaleString('en-US')} points × ${d.channels.length} ch in ${d.seconds.toFixed(1)} s (${mb} MB/s)`, 'ok', undefined,
+                { label: 'Open in RAW viewer', onClick: () => emit('rawview_open_dump', d.id) });
+        } catch {
+            toast('Cannot reach the server to download the RAW file', 'error');
+        }
+    });
+    _renderRawButton(btn);
+}
+
+function _setRawProgress(text, bar, box, msg, frac) {
+    text.textContent = msg;
+    text.title = msg;
+    bar.style.transform = `scaleX(${frac})`;
+    box.hidden = false;
+}
+
+function _renderRawButton(btn) {
+    btn.disabled = _rawBusy || !!(_acq && (_acq.busy_raw || _acq.armed));
 }
 
 /**
@@ -80,11 +191,18 @@ export function handleScreenshotData(b64data) {
 
 // --- Save Canvas as PNG ---
 
-function _saveCanvas() {
+async function _saveCanvas() {
     const canvas = document.getElementById('scope-canvas');
-    canvas.toBlob((blob) => {
-        if (blob) _downloadBlob(blob, _canvasFilename());
-    }, 'image/png');
+    let blob = null;
+    try {
+        blob = await composeCanvasPng(canvas, getMeasurementTable(), getChannelStates());
+    } catch (e) {
+        console.error('[Save Canvas]', e);
+    }
+    if (!blob) {                                   // never lose the plot because the table failed
+        blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+    }
+    if (blob) _downloadBlob(blob, _canvasFilename());
 }
 
 // --- Save Data as CSV ---
@@ -152,6 +270,10 @@ function _screenshotFilename() {
 
 function _canvasFilename() {
     return `DS1054Z_canvas_${_timestamp()}.png`;
+}
+
+function _rawFilename() {
+    return `DS1054Z_raw_${_timestamp()}.npz`;
 }
 
 function _csvFilename() {

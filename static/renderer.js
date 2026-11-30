@@ -115,6 +115,8 @@ export function setScreenshotOpacity(opacity) { _screenshotOpacity = opacity; re
 /** Channel data of the displayed capture, for the CSV save. */
 export function getChannelData() { return _committed ? _committed.channels : new Map(); }
 export function getCommittedCapture() { return _committed; }
+/** {ch: {on, scale (V/div), offset, coupling, probe}} as last reported by the scope. */
+export function getChannelStates() { return _channelStates; }
 
 // --- Sizing / colours ---
 

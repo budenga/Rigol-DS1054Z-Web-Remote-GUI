@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from dataclasses import dataclass, field
 
 from fastapi import WebSocket
 
 from rigol.acquisition import valid_param_spec
+from rigol.measure import valid_app_spec
 
 log = logging.getLogger(__name__)
 
@@ -19,11 +21,14 @@ SEND_TIMEOUT_S = 5.0
 class ClientSession:
     ws: WebSocket
     params: list[str] = field(default_factory=list)       # this client's scope parameter selection
+    app_params: list[str] = field(default_factory=list)   # specs this client wants computed by the app
     cmd_queue: asyncio.Queue = field(default_factory=asyncio.Queue)
     pending: dict = field(default_factory=dict)            # latest analysis_window / analysis_view
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     alive: bool = True
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)   # one frame on the wire at a time
+    rv: object = None                                       # this tab's RawViewConfig (server/rawview_service.py)
+    tab: str = field(default_factory=lambda: uuid.uuid4().hex)   # lets HTTP requests name the tab they come from
 
     async def send_json(self, msg: dict) -> None:
         async with self.send_lock:
@@ -60,11 +65,25 @@ class ClientHub:
     def remove(self, s: ClientSession) -> None:
         self.sessions.discard(s)
 
+    def find_tab(self, tab_id: str | None):
+        """The session of the tab with this id, or None."""
+        if not tab_id:
+            return None
+        return next((s for s in self.sessions if s.tab == tab_id), None)
+
     def params_union(self) -> list[str]:
         out: dict[str, None] = {}
         for s in self.sessions:
             for p in s.params:
                 if valid_param_spec(p):
+                    out[p] = None
+        return list(out)
+
+    def app_params_union(self) -> list[str]:
+        out: dict[str, None] = {}
+        for s in self.sessions:
+            for p in s.app_params:
+                if valid_app_spec(p):
                     out[p] = None
         return list(out)
 
