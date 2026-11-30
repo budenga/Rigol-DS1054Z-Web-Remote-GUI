@@ -509,6 +509,7 @@ button, input, select { font: inherit; color: inherit; }
 .meas-table .meas-label { overflow: hidden; text-overflow: ellipsis; }
 .meas-table .ml-name { display: block; overflow: hidden; text-overflow: ellipsis; }
 .meas-table .ml-tag { display: block; font-size: 8px; line-height: 1; color: var(--accent); text-transform: uppercase; letter-spacing: 0.5px; }
+.meas-table td.clip { color: var(--warning); }
 .meas-table td.pending { color: var(--text-dim); opacity: 0.7; }
 .meas-table td.meas-pair { color: var(--text-bright); }
 .meas-table .mp-pair { color: var(--text-dim); font-size: 9.5px; margin-right: 4px; }

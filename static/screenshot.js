@@ -70,6 +70,7 @@ export function initScreenshot() {
 // --- Save RAW (.npz): the whole memory of every enabled channel of the stopped scope ---
 
 let _rawBusy = false;
+let _rawReq = null;                   // id of the Save RAW this tab started; other tabs' reads are not ours
 let _acq = null;
 
 function _initSaveRaw() {
@@ -80,8 +81,9 @@ function _initSaveRaw() {
     btn.addEventListener('click', () => {
         if (btn.disabled) return;
         _rawBusy = true;
+        _rawReq = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
         _setRawProgress(text, bar, box, 'Reading RAW memory…', 0);
-        if (!sendMessage({ type: 'raw_save' })) {
+        if (!sendMessage({ type: 'raw_save', req: _rawReq })) {
             _rawBusy = false;
             box.hidden = true;
             toast('Not connected to the server', 'error');
@@ -95,13 +97,20 @@ function _initSaveRaw() {
         _acq = s;
         _renderRawButton(btn);
     });
-    on('raw_dump_end', () => {            // refused, failed or cancelled: no file follows
+    on('ws_open', () => {                 // a restarted server forgot our read: never stay disabled
+        _rawBusy = false;
+        _rawReq = null;
+        box.hidden = true;
+        _renderRawButton(btn);
+    });
+    on('raw_dump_end', (d) => {           // refused, failed or cancelled: no file follows
+        if (d.req !== _rawReq) return;
         _rawBusy = false;
         box.hidden = true;
         _renderRawButton(btn);
     });
     on('raw_dump_progress', (d) => {
-        if (!_rawBusy) return;
+        if (!_rawBusy || d.req !== _rawReq) return;
         const idx = Math.max(0, (d.channels || []).indexOf(d.ch));
         const nch = Math.max(1, (d.channels || []).length);
         const frac = Math.min(1, (idx + d.done / d.total) / nch);
@@ -109,7 +118,9 @@ function _initSaveRaw() {
             `Reading RAW… CH${d.ch} ${Math.round(100 * d.done / d.total)} % · ETA ${d.eta_s.toFixed(1)} s`, frac);
     });
     on('raw_dump_done', async (d) => {
+        if (d.req !== _rawReq) return;             // another tab started it: that tab downloads, this one does not
         _rawBusy = false;
+        _rawReq = null;
         box.hidden = true;
         _renderRawButton(btn);
         try {

@@ -152,6 +152,7 @@ export function updateMeasurements(cap) {
         id: cap.id,
         channels: cap.channels || [],
         app: cap.app_params || {},
+        clipped: cap.clipped || {},
         scope: cap.scope_params || {},
         pending: !!cap.params_pending,
         total: cap.params_total || 0,
@@ -202,6 +203,11 @@ function _cell(item, spec, src) {
     return { text: '—', pending: false };
 }
 
+/** Samples of CH<ch> the ADC clipped in the capture on screen (0 when unknown). */
+function _clippedOf(ch) {
+    return (_cap && _cap.clipped && _cap.clipped[String(ch)]) || 0;
+}
+
 function _labelHtml(s) {
     const tag = s.src === 'scope' ? '<span class="ml-tag" title="Read from the scope (:MEAS:ITEM?)">scope</span>' : '';
     const full = `${s.info.group}: ${s.info.label}${s.src === 'scope' ? ' (from the scope)' : ' (computed by the app)'}`;
@@ -224,7 +230,10 @@ function _renderTable() {
         const cells = CH_NAMES.map((ch) => {
             const c = _cell(s.item, specKey(s.item, ch), s.src);
             const text = _chOn[ch - 1] || (_cap && _cap.channels.includes(ch)) ? c.text : '—';
-            return `<td class="meas-ch${ch}${c.pending ? ' pending' : ''}" title="${_esc(text)}">${_esc(text)}</td>`;
+            const nclip = s.src === 'app' ? _clippedOf(ch) : 0;          // app values ignore clipped samples
+            const warn = nclip ? ` clip` : '';
+            const title = nclip ? `${text}: ${nclip.toLocaleString('en-US')} clipped samples ignored` : text;
+            return `<td class="meas-ch${ch}${c.pending ? ' pending' : ''}${warn}" title="${_esc(title)}">${_esc(text)}</td>`;
         });
         html.push(`<tr>${_labelHtml(s)}${cells.join('')}</tr>`);
     }
@@ -243,6 +252,10 @@ function _renderNote() {
     else {
         msg = 'Whole screen, at capture time.';
         const missing = _specsFor('scope').some((sp) => !(sp in _cap.scope)) && !_cap.pending;
+        const clipped = _cap.channels.filter((ch) => _clippedOf(ch) > 0 && _selected().some((s) => s.src === 'app' && !s.info.two));
+        if (clipped.length) {
+            msg += ` ⚠ Amber: ${clipped.map((ch) => `CH${ch} has ${_clippedOf(ch).toLocaleString('en-US')} clipped samples`).join(', ')}; app values ignore them.`;
+        }
         if (_cap.partial) msg = 'Scope values were interrupted; capture again for the rest.';
         else if (missing) msg = 'New scope items are read with the next capture.';
     }
@@ -275,10 +288,13 @@ export function getMeasurementTable() {
             const c = _cell(s.item, specKey(s.item, s.a, s.b), s.src);
             return { label: s.info.label, unit: s.info.unit, src: s.src, two: true, pair: `CH${s.a}→CH${s.b}`, text: c.text, cells: [] };
         }
-        const cells = channels.map((ch) => ({ ch, text: _cell(s.item, specKey(s.item, ch), s.src).text }));
+        const cells = channels.map((ch) => ({
+            ch, text: _cell(s.item, specKey(s.item, ch), s.src).text, clipped: s.src === 'app' ? _clippedOf(ch) : 0,
+        }));
         return { label: s.info.label, unit: s.info.unit, src: s.src, two: false, cells };
     });
-    return { id: _cap.id, channels, pending: _cap.pending, partial: _cap.partial, enabled: _enabled, rows, meta: _cap.meta };
+    return { id: _cap.id, channels, pending: _cap.pending, partial: _cap.partial, enabled: _enabled, rows, meta: _cap.meta,
+             clipped: Object.fromEntries(channels.map((ch) => [ch, _clippedOf(ch)])) };
 }
 
 // --- dev (?dev=1): worst-case data for the panel, in memory only (nothing is saved or sent) ---

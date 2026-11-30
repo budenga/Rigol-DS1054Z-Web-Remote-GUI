@@ -471,6 +471,8 @@ def test_save_raw_is_refused_while_armed_or_busy():
 
 
 def test_app_values_come_with_the_capture_and_agree_with_the_scope():
+    # Plumbing only: the fake answers :MEAS:ITEM? with the same engine, so this proves delivery and keys, not that the
+    # definitions are right. tests/test_measure.py checks the values against hand-computed expectations.
     specs = ["VMAX,CHAN1", "VMIN,CHAN1", "VPP,CHAN4", "VAVG,CHAN1", "VRMS,CHAN4",
              "PERiod,CHAN1", "RDelay,CHAN1,CHAN4", "VAMP,CHAN2", "VTOP,MATH"]
 

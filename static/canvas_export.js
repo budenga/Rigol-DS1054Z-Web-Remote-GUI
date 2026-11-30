@@ -46,7 +46,7 @@ export function describeCapture(meta, chStates) {
     if (meta.srate) parts.push(formatSI(meta.srate, 'Sa/s'));
     if (meta.mdep) parts.push(`memory ${_depth(meta.mdep)}`);
     const channels = (meta.channels || []).map((ch) => {
-        const s = chStates?.[ch];
+        const s = meta.settings?.[ch] || chStates?.[ch];     // the capture's own settings; today's only as a fallback
         const text = s ? `${formatSI(s.scale, 'V')}/div · ${s.probe}x · ${s.coupling}` : '';
         return { ch, text };
     });
@@ -103,6 +103,10 @@ export function composeCanvasPng(canvas, table, chStates) {
         if (rows.some((r) => r.src === 'scope')) foot.push('scope = read from the oscilloscope (:MEAS:ITEM?); the others are computed by the app from the captured points.');
         if (table.pending) foot.push('pending = the scope was still reading these values when the image was saved.');
         if (table.partial) foot.push('The scope values were interrupted; missing values are shown as —.');
+        const clippedChs = table.channels.filter((ch) => table.clipped?.[ch] > 0 && rows.some((r) => r.src === 'app' && !r.two));
+        if (clippedChs.length) {
+            foot.push('Amber values: ' + clippedChs.map((ch) => `CH${ch} had ${table.clipped[ch].toLocaleString('en-US')} clipped samples`).join(', ') + '; app values ignore them.');
+        }
     }
     const footH = foot.length * 15 + (foot.length ? 8 : 0);
     const totalCss = hCss + (table ? headH + tableH + footH + pad : 0);
@@ -188,7 +192,7 @@ export function composeCanvasPng(canvas, table, chStates) {
                 ctx.textAlign = 'right';
                 r.cells.forEach((cell, k) => {
                     const pend = r.src === 'scope' && table.pending && cell.text === '…';
-                    ctx.fillStyle = pend ? c['text-dim'] : c[`ch${cell.ch}`];
+                    ctx.fillStyle = pend ? c['text-dim'] : cell.clipped ? c.warning : c[`ch${cell.ch}`];
                     ctx.fillText(_show(cell.text, table), bx + labelW + (k + 1) * valW - 8, by + lineH / 2);
                 });
             }

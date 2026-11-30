@@ -164,8 +164,8 @@ function _onState(s) {
             plot.setLanes(_lanes());
             flushWindow(plot.win.a, plot.win.b);
             requestView();
-        } else if (JSON.stringify(old.meas) !== JSON.stringify(s.meas)) {
-            flushWindow(plot.win.a, plot.win.b);               // new measurement specs: measure the window again
+        } else if (JSON.stringify(old.meas) !== JSON.stringify(s.meas) || old.i_threshold !== s.i_threshold) {
+            flushWindow(plot.win.a, plot.win.b);               // new specs or threshold: measure the window again
         }
     }
     els.openLast.hidden = s.last_dump_id == null;
@@ -253,7 +253,9 @@ function _renderResults() {
     }
     const n = renderMeas(els.measTable, stats, cfg, rs, meta.channels);
     els.measCard.hidden = n === 0;
-    els.measNote.textContent = stats?.measure_error || 'Computed by the app on the A–B window.';
+    const clipped = rs.visible.filter((ch) => (stats?.channels?.[ch]?.n_clipped || 0) > 0);
+    els.measNote.textContent = stats?.measure_error || ('Computed by the app on the A–B window.'
+        + (clipped.length ? ` ⚠ Amber: ${clipped.map((ch) => `CH${ch} has ${formatInt(stats.channels[ch].n_clipped)} clipped samples`).join(', ')} (ignored).` : ''));
     els.measNote.classList.toggle('warn', !!stats?.measure_error);
     const m = meta.meta || {};
     const parts = [];
@@ -340,8 +342,7 @@ function _bindToolbar() {
     els.ithr.addEventListener('change', () => {
         const v = parseFloat(els.ithr.value.replace(',', '.'));
         if (!Number.isFinite(v) || v < 0) { els.ithr.value = String(rs.i_threshold); return; }
-        sendMessage({ type: 'rawview_config', i_threshold: v });
-        setTimeout(() => meta && flushWindow(plot.win.a, plot.win.b), 60);
+        sendMessage({ type: 'rawview_config', i_threshold: v });       // the state echo re-requests the window
     });
 }
 

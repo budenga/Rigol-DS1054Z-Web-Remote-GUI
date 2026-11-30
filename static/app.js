@@ -36,6 +36,7 @@ function _connect() {
 
     _ws.onopen = () => {
         _updateConnectionUI(true);
+        emit('ws_open');
         sendParamsNow();
     };
     _ws.onclose = () => {

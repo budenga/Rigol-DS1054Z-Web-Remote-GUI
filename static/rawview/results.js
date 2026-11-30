@@ -63,6 +63,12 @@ export function renderPower(body, power) {
  * The selected measurement items (cfg.sel) as rows: [{label, unit, two, pair?, cells:[{ch, text}], text?}].
  * Single-source items give one value per visible channel, two-source ones a single "CHa→CHb" value.
  */
+function _val(stats, item, spec, current) {
+    if (!stats) return '…';
+    if (!(spec in (stats.measure || {}))) return '…';           // not requested yet (undefined is "—")
+    return formatMeasurement(item, stats.measure[spec], current);
+}
+
 export function measRows(stats, cfg, rs, fileChannels) {
     const rows = [];
     for (const [key, e] of Object.entries(cfg.sel)) {
@@ -70,12 +76,12 @@ export function measRows(stats, cfg, rs, fileChannels) {
         if (!info) continue;
         if (info.two) {
             if (!fileChannels.includes(e.a) || !fileChannels.includes(e.b)) continue;
-            const v = stats?.measure?.[specKey(info.item, e.a, e.b)];
             rows.push({ label: info.label, two: true, pair: `CH${e.a}→CH${e.b}`,
-                        text: stats ? formatMeasurement(info.item, v) : '…', cells: [] });
+                        text: _val(stats, info.item, specKey(info.item, e.a, e.b), false), cells: [] });
         } else {
             const cells = rs.visible.map((ch) => ({
-                ch, text: stats ? formatMeasurement(info.item, stats.measure?.[specKey(info.item, ch)], ch === rs.i_ch) : '…',
+                ch, text: _val(stats, info.item, specKey(info.item, ch), ch === rs.i_ch),
+                clipped: stats?.channels?.[ch]?.n_clipped || 0,        // clipped samples are ignored in the window
             }));
             rows.push({ label: info.label, two: false, cells });
         }
@@ -89,7 +95,7 @@ export function renderMeas(table, stats, cfg, rs, fileChannels) {
     table.tHead.innerHTML = head;
     table.tBodies[0].innerHTML = rows.map((r) => r.two
         ? `<tr><td class="meas-label">${_esc(r.label)}</td><td class="meas-pair" colspan="${Math.max(1, rs.visible.length)}"><span class="mp-pair">${r.pair}</span> ${_esc(r.text)}</td></tr>`
-        : `<tr><td class="meas-label">${_esc(r.label)}</td>${r.cells.map((c) => `<td class="meas-ch${c.ch}">${_esc(c.text)}</td>`).join('')}</tr>`).join('');
+        : `<tr><td class="meas-label">${_esc(r.label)}</td>${r.cells.map((c) => `<td class="meas-ch${c.ch}${c.clipped ? ' clip' : ''}"${c.clipped ? ` title="${c.clipped.toLocaleString('en-US')} clipped samples ignored"` : ''}>${_esc(c.text)}</td>`).join('')}</tr>`).join('');
     return rows.length;
 }
 
@@ -113,7 +119,11 @@ export function pngBlocks({ meta, stats, rs, cfg, win }) {
     const mrows = measRows(stats, cfg, rs, meta.channels);
     const pwLines = [];
     for (let k = 0; k < pw.length; k += 5) pwLines.push(pw.slice(k, k + 5));
-    const bottom = 10 + LINE * (1 + chRows.length) + (pwLines.length ? LINE * pwLines.length + 4 : 0)
+    const notes = [];
+    if (stats?.measure_error) notes.push(`⚠ ${stats.measure_error}`);
+    const clippedChs = mrows.filter((r) => !r.two).length ? rs.visible.filter((ch) => (stats?.channels?.[ch]?.n_clipped || 0) > 0) : [];
+    if (clippedChs.length) notes.push('Amber values: ' + clippedChs.map((ch) => `CH${ch} has ${formatInt(stats.channels[ch].n_clipped)} clipped samples in the window`).join(', ') + '; they are ignored.');
+    const bottom = 10 + LINE * (1 + chRows.length) + notes.length * LINE + (pwLines.length ? LINE * pwLines.length + 4 : 0)
         + (mrows.length ? LINE * (1 + mrows.length) + 6 : 0) + 8;
 
     const drawTop = (ctx, w, y, c) => {
@@ -173,9 +183,16 @@ export function pngBlocks({ meta, stats, rs, cfg, win }) {
                 ctx.fillText(r.label, col0, y + LINE / 2);
                 ctx.textAlign = 'right';
                 if (r.two) ctx.fillText(`${r.pair}  ${r.text}`, col0 + 120 + colW * 2, y + LINE / 2);
-                else r.cells.forEach((cell, k) => { ctx.fillStyle = c[`ch${cell.ch}`]; ctx.fillText(cell.text, col0 + 120 + (k + 1) * colW, y + LINE / 2); });
+                else r.cells.forEach((cell, k) => { ctx.fillStyle = cell.clipped ? c.warning : c[`ch${cell.ch}`]; ctx.fillText(cell.text, col0 + 120 + (k + 1) * colW, y + LINE / 2); });
                 y += LINE;
             }
+        }
+        ctx.textAlign = 'left';
+        ctx.font = '11px ui-sans-serif, sans-serif';
+        for (const note of notes) {
+            y += 6;
+            ctx.fillStyle = c.warning;
+            ctx.fillText(note, col0, y + LINE / 2 - 6);
         }
     };
     return { top: 12 + LINE * 2 + 6, drawTop, bottom, drawBottom };

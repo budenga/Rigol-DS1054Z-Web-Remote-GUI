@@ -16,6 +16,18 @@ All notable changes to this project are listed here. Versions follow [Semantic V
 - `tools/raw_analyzer.py`: `info`, `stats`, `export` and `plot` for saved files, without a browser.
 - Toasts can carry an action button.
 
+### Fixed (review of this work)
+- Delay/phase measurements no longer jump a period when an edge is cut by the screen start; phase is wrapped into (-180°, 180°].
+- Vtop/Vbase no longer fall back to the extremes under modest noise (bins follow the ADC's sample quantum, smooth blend).
+- Variance shows no SI prefix on squared units (2.50e-3 V², not "2.50 mV²").
+- The RAW viewer only treats two channels as V/I when the file says so; the CSV header carries units; a CH1+CH2 Save RAW is all volts.
+- Save RAW downloads only in the tab that started it, no longer blocks that tab's other messages, and its button recovers after a reconnect.
+- Each RAW viewer tab keeps its own lanes, V/I pair and measurements.
+- Malformed `.npz` uploads are a 400 with a clear message (not a 500), non-finite `dt`/`t0` and oversized archives are refused by both importers; `scope_params` survive re-saving.
+- `raw_analyzer.py export` never truncates an existing file on a refused export; unreadable times are one-line errors.
+- Clipped samples are flagged next to app measurements (panel, Save Canvas, RAW viewer); Save Canvas uses the capture's own V/div/probe/coupling; a link error while reading scope values keeps the capture.
+- Edge search is vectorised (a noisy 4 M-sample window is measured in well under 2 s).
+
 ### Changed
 - The latest-only window/view request worker and the envelope bucketing are shared by Power analysis and the RAW viewer; `plot.js` takes its lanes as a parameter (Power analysis looks the same).
 - README screenshots are light-theme only and cover the new Scope view features; new README section on saving and analysing RAW data.

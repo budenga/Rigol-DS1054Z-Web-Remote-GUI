@@ -97,7 +97,7 @@ export function initMeasPicker(api) {
             const key = li.dataset.item.toUpperCase();
             api.editConfig((c) => {
                 const e = c.sel[key];
-                if (e) e.src = t.dataset.src === c.defaultSource ? null : t.dataset.src;   // follow the default when equal
+                if (e) e.src = t.dataset.src;      // an explicit choice stays when the default changes later
             });
             render();
         } else if (t.dataset.act === 'reset') {

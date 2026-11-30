@@ -65,6 +65,17 @@ export function specKey(item, a, b = null) {
     return b ? `${item},CHAN${a},CHAN${b}` : `${item},CHAN${a}`;
 }
 
+/**
+ * Squared units (V², A²) take no SI prefix: "milli" of a square is 10^-6, not 10^-3, so 2.5e-3 V²
+ * must not read "2.50 mV²". Three significant digits, or an exponent outside 0.01 .. 1000.
+ */
+export function formatSquared(v, unit) {
+    if (v === 0) return `0 ${unit}`;
+    const a = Math.abs(v);
+    const text = a >= 0.01 && a < 1000 ? v.toPrecision(3) : v.toExponential(2).replace('e+', 'e');
+    return `${text} ${unit}`;
+}
+
 /** The unit of an item on a current channel: volts become amps (V, V², V/s, V·s -> A, A², A/s, A·s). */
 export function unitFor(unit, current = false) {
     return current ? unit.replace(/^V/, 'A') : unit;
@@ -82,5 +93,6 @@ export function formatMeasurement(item, v, current = false) {
     if (unit === 'count') return String(Math.round(v));
     if (unit === '%') return `${(v * 100).toFixed(Math.abs(v) < 0.1 ? 2 : 1)} %`;
     if (unit === '°') return `${v.toFixed(Math.abs(v) < 100 ? 1 : 0)} °`;
+    if (unit.includes('²')) return formatSquared(v, unit);
     return formatSI(v, unit);
 }
