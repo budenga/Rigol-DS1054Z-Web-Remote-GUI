@@ -36,6 +36,7 @@ CAPTURE_MAGIC = 0x43  # 'C'
 MIN_REARM_S = 0.2
 WATCH_PERIOD_S = 0.2           # ~5 Hz trigger status
 STOP_FALLBACK_S = 0.6          # after :SING, accept STOP even if no WAIT/TD was seen
+RUN_GRACE_S = 1.0              # extra time a RUN status may last before it counts as "RUN pressed"
 STATE_POLL_S = 5.0
 OUTAGE_GRACE_S = 10.0          # the trigger watcher rides out a link outage this long
 LOCK_WAIT_S = 2.0              # Cancel waits this long for the command lock, then proceeds
@@ -359,6 +360,7 @@ class AcquisitionManager:
         outage_t0 = 0.0
         seen_non_stop = seen_wait = False
         last_st = None
+        run_since = 0.0
         while True:
             await asyncio.sleep(WATCH_PERIOD_S)
             try:
@@ -383,11 +385,25 @@ class AcquisitionManager:
                 seen_non_stop = True
             if st == "WAIT":
                 seen_wait = True
+            if st == "RUN":
+                # After :SING the DS1054Z reports RUN while it fills the pre-trigger memory
+                # (over a second at 200 ms/div). Only a RUN that outlasts a whole screen means
+                # someone pressed RUN on the panel.
+                run_since = run_since or time.monotonic()
+                if time.monotonic() - run_since > self._run_budget():
+                    raise _Hijacked()
+                continue
+            run_since = 0.0
             if st == "STOP":
                 if seen_non_stop or age >= STOP_FALLBACK_S:
                     return
-            elif st in ("RUN", "AUTO") and (seen_wait or age >= STOP_FALLBACK_S):
-                raise _Hijacked()
+            elif st == "AUTO" and (seen_wait or age >= STOP_FALLBACK_S):
+                raise _Hijacked()          # AUTO never happens in single sweep
+
+    def _run_budget(self) -> float:
+        """How long RUN may last after :SING: one screen (12 div), the horizontal offset, and a margin."""
+        st = self.scope.state
+        return 12.0 * abs(st.timebase_scale) + abs(st.timebase_offset) + RUN_GRACE_S
 
     # -------------------------------------------------------------- snapshot
 

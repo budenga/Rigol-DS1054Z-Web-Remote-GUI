@@ -22,7 +22,7 @@ FILE_DATEFMT = "%Y-%m-%d %H:%M:%S"
 MAX_BYTES = 5 * 1024 * 1024
 BACKUPS = 5
 KEEP_FILES = 20                      # newest per-run logs kept in the log directory
-_UVICORN = ("uvicorn", "uvicorn.error", "uvicorn.access")
+_UVICORN = ("uvicorn", "uvicorn.access")      # uvicorn.error propagates to "uvicorn"
 _TAG = "_rigol_handler"
 
 _file_handler: logging.Handler | None = None

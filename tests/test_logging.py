@@ -120,3 +120,14 @@ def test_open_log_folder_refused_for_remote_clients(monkeypatch, tmp_path):
     with TestClient(appmod.app, client=("192.168.1.50", 5555)) as remote:
         r = remote.post("/logs/open")
         assert r.status_code == 403
+
+
+def test_uvicorn_lines_are_not_duplicated(tmp_path):
+    """uvicorn.error propagates to "uvicorn": the file handler must sit on only one of them."""
+    logsetup.setup_logging(True, tmp_path)
+    logging.getLogger("uvicorn").propagate = False           # as uvicorn's own config does
+    logging.getLogger("uvicorn.error").info("Application startup complete.")
+    for h in logging.getLogger().handlers:
+        h.flush()
+    text = next(tmp_path.glob("ds1054z_*.log")).read_text(encoding="utf-8")
+    assert text.count("Application startup complete.") == 1

@@ -80,7 +80,7 @@ Priority levels: `CONTROL=0` (user buttons), `STATE=5`, `WAVEFORM=10`, `MEASURE=
 ### Acquisition manager (`rigol/acquisition.py`)
 
 Modes: **single** (arm `:SING`, wait for STOP, snapshot, stay stopped), **repeat** (re-arm after each capture, ≥ 200 ms apart), **free** (`:RUN`, nothing read automatically; `read_screen` snapshots without stopping and marks the capture `coherent=False`). All channels of a single/repeat capture are read while stopped, so they come from the *same acquisition*.
-- Trigger watcher polls `:TRIG:STAT?` at ~5 Hz: after `:SING` wait for a non-STOP status or 600 ms, then for STOP. RUN/AUTO while armed (someone pressed RUN) → switch to free.
+- Trigger watcher polls `:TRIG:STAT?` at ~5 Hz: after `:SING` wait for a non-STOP status or 600 ms, then for STOP. On real hardware `:SING` is followed by **RUN while the pre-trigger memory fills** (> 1 s at 200 ms/div), then WAIT → TD → STOP. So RUN only means "someone pressed RUN" when it lasts longer than `_run_budget()` (12 × time/div + |offset| + 1 s); AUTO after WAIT (or after 600 ms) switches to free at once.
 - `cancel()` restores RUN if the scope was running before the first `arm()`, otherwise stops it.
 - Concurrent commands from several tabs are serialised by a lock; arming while armed with the same mode is idempotent. `cancel` bypasses the per-socket command queue.
 - RAW flow: `raw_config` sets the depth (validated against `MDEP_VALID` for the enabled channel count; applied with `:ACQ:MDEP` *before* arming and read back — a differing read-back raises a toast), `raw_capture` arms, snapshots the screen, then `read_raw` for V and I. Controls are rejected while a RAW read runs ("the oscilloscope cannot be operated during the reading process").
@@ -100,7 +100,7 @@ Pure numpy. `AnalysisCapture` (v, i float32 with NaN where raw is 0/255; `p = v*
 
 ### Fake scope (`rigol/fake_scope.py`)
 
-Asyncio SCPI server: state queries, `:RUN/:STOP/:SING`, `:TRIG:STAT?` (WAIT → TD → STOP), `:ACQ:MDEP` validation per channel count, NORM and RAW `:WAV:*` (RAW only in STOP, ≤ 250 000 points per read, RAW preamble deliberately differs from NORM), `:MEAS:ITEM?`, `:DISP:DATA?`. 24 V rail with load-dependent sag. Tests use `tests/helpers.py::scope_stack()`.
+Asyncio SCPI server: state queries, `:RUN/:STOP/:SING`, `:TRIG:STAT?` (RUN pre-fill (`prefill_s`, default half the screen; tests use 0.05 s) → WAIT → TD → STOP), `:ACQ:MDEP` validation per channel count, NORM and RAW `:WAV:*` (RAW only in STOP, ≤ 250 000 points per read, RAW preamble deliberately differs from NORM), `:MEAS:ITEM?`, `:DISP:DATA?`. 24 V rail with load-dependent sag. Tests use `tests/helpers.py::scope_stack()`.
 
 ### WebSocket protocol
 

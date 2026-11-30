@@ -2,7 +2,7 @@
 
 An asyncio TCP server that speaks enough raw-socket SCPI for the app:
 state queries, ``:RUN/:STOP/:SING``, the ``:TRIG:STAT?`` sequence after
-``:SING`` (WAIT -> TD -> STOP), ``:ACQ:MDEP`` validation per channel count,
+``:SING`` (RUN while the pre-trigger memory fills -> WAIT -> TD -> STOP, as on fw 00.04.04.SP4), ``:ACQ:MDEP`` validation per channel count,
 ``:WAV:*`` in NORM and RAW mode (RAW only in STOP, at most 250 000 points per
 read, like the real scope), ``:MEAS:ITEM?`` and ``:DISP:DATA?``.
 
@@ -156,6 +156,7 @@ class FakeScope:
         port: int = FAKE_PORT,
         *,
         wait_range: tuple[float, float] = (0.3, 1.5),
+        prefill_s: float | None = None,
         throughput: float | None = None,
         trailing: str = "nl",
         seed: int = 1,
@@ -163,6 +164,7 @@ class FakeScope:
         self.host = host
         self.port = port
         self.wait_range = wait_range
+        self.prefill_s = prefill_s            # RUN phase after :SING; None = half the screen time
         self.throughput = throughput          # bytes/s for binary blocks, None = unlimited
         self.trailing = trailing              # "nl" | "nlnlz" | "random"
         self._rng = random.Random(seed)
@@ -182,6 +184,7 @@ class FakeScope:
         self.mode = "RUN"                     # RUN | STOP | SING
         self._sing_t0 = 0.0
         self._wait_dur = 0.0
+        self._prefill = 0.0
         self.cap_seed = self._next_seed()
         self.cap_count = 0
         self._cache: tuple | None = None      # (key, v, i)
@@ -227,6 +230,9 @@ class FakeScope:
         if self.mode == "RUN":
             return "AUTO"
         t = time.monotonic() - self._sing_t0
+        if t < self._prefill:
+            return "RUN"                      # the real scope fills the pre-trigger memory first
+        t -= self._prefill
         if t < self._wait_dur:
             return "WAIT"
         if t < self._wait_dur + 0.15:
@@ -386,6 +392,7 @@ class FakeScope:
             self.mode = "SING"
             self._sing_t0 = time.monotonic()
             self._wait_dur = self._rng.uniform(*self.wait_range)
+            self._prefill = self._span() / 2 if self.prefill_s is None else self.prefill_s
             return None
         if key in ("TFOR", "AUT"):
             return None
