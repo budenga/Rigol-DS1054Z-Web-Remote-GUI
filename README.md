@@ -7,44 +7,39 @@ Remote control GUI for the Rigol DS1054Z oscilloscope (and DS1000Z/MSO1000Z seri
 ## Features
 
 - **Trigger-driven captures** — Single / Repeat / Free. In Single and Repeat every channel of a capture comes from the *same acquisition* (read while the scope is stopped). Free reads the screen without stopping and flags the capture "channels may be from different triggers".
-- **Scope view** — responsive canvas (12×8 grid), full oscilloscope control (Run/Stop/Single/Auto, V/div, Time/div, trigger, coupling, probe), draggable X/Y cursors, protocol decoder config, screenshot overlay and exports. Highlights:
+- **Scope view** — responsive canvas (12×8 grid), full oscilloscope control (Run/Stop/Single/Auto, V/div, Time/div, trigger, coupling, probe), draggable X/Y cursors, protocol decoder config, screenshot overlay and exports:
   - **Image first** — a Single/Repeat capture is drawn about a second after the scope stops; scope-side measurements follow with a loading bar ("Scope measurements 7/18 · ~4 s") instead of delaying the image.
-  - **Measurement picker** — choose any of the DS1054Z's 37 measurements (voltage, time, count, delay/phase, rate and area), per displayed channel. Each item is computed by the **app** from the captured points (instant, the default) or read from the **scope** (`:MEAS:ITEM?`, the exact Rigol value, ~0.4 s per item and channel). The panel shows the cost of the scope-sourced selection ("N scope queries ≈ X s per capture"); the Power analysis view keeps its own parameter list but shares that estimate.
-  - **Save RAW (.npz)** — the full internal memory of every enabled channel of the stopped scope, as a file that also opens in the Power analysis view.
+  - **Measurement picker** — any of the DS1054Z's 37 measurements (voltage, time, count, delay/phase, rate and area), per displayed channel. Each item is computed by the **app** from the captured points (instant, the default) or read from the **scope** (`:MEAS:ITEM?`, the exact Rigol value, about 0.41 s per item and channel on fw 00.04.04.SP4). The panel shows the cost of the scope-sourced selection ("N scope queries ≈ X s per capture").
+  - **Save RAW (.npz)** — the full internal memory of every enabled channel of the stopped scope (see [Saving and analysing RAW data](#saving-and-analysing-raw-data)).
   - **Save Canvas** — the plot plus the capture's settings and a table of the measurements on screen.
-- **Measurement picker and Save Canvas** — the *Choose…* popover (37 items, App/Scope source per item, scope-query cost) and a PNG written by **Save Canvas** (plot, capture settings and the measurement table):
-
-<p>
-  <img alt="Measurement picker: 37 items in five groups with an App/Scope switch each" src="screenshots/measurement-picker-dark.png" width="48%">
-  <img alt="Save Canvas output: plot with the capture settings and the table of measurements below" src="screenshots/save-canvas-light.png" width="25%">
-</p>
-
-**Power analysis view** — V, I and P = v·i in three lanes on a shared time axis, draggable t0–t1 window, average and RMS V / I, average power (and Prms), energy (J, mWh), charge (mAh), pulse statistics, a parameter picker that mixes computed values and scope `:MEAS:ITEM?` values, PNG / CSV / `.npz` export
+- **Power analysis view** — V, I and P = v·i in three lanes on a shared time axis, draggable t0–t1 window, average and RMS V / I, average power (and Prms), energy (J, mWh), charge (mAh), pulse statistics, a parameter picker that mixes computed values and scope `:MEAS:ITEM?` values, PNG / CSV / `.npz` export
 - **RAW memory read** — reads the scope's internal memory (6 k … 12 M points) in 250 000-point chunks so averages and energy use millions of samples instead of the 1200 screen points
 - **Light / dark / system themes**
 - **Fake scope** — `python3.11 run.py --fake` develops and tests without hardware
 - **Auto-discovery** — finds the scope on the network automatically (TCP probe on port 5555)
 - **CLI** — commands for scripting and automation, interactive SCPI shell, `raw-data` to save RAW memory as `.npz`
-- **Debug log file** — `--debug` writes a per-run log with the full SCPI trace (see [Debug logging](#debug-logging))
+- **Debug log file** — `--debug` writes a per-run log with the full SCPI trace; the **Logs** button opens the log folder (see [Debug logging](#debug-logging))
 - **Double-click launcher** — `launch.command` for macOS, opens Terminal + browser
 
 ## Screenshots
 
-Both views running against the built-in fake scope (`python3.11 run.py --fake`); they follow the system light/dark theme.
+Taken against the built-in fake scope (`python3.11 run.py --fake`).
 
-**Scope view** — channel controls, the measurement table (app- or scope-sourced, with the *Choose…* picker), trigger, timebase, cursors and exports.
+**Scope view** — Single capture on three channels; the measurement panel mixes app-computed values and values read from the scope (tagged *scope*).
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="screenshots/scope-light.png">
-  <img alt="Scope view: two channels, controls and measurements" src="screenshots/scope-dark.png">
-</picture>
+![Scope view with three channels and the measurement panel](screenshots/scope.png)
 
-**Power analysis view** — V, I and P = v·i on a shared time axis, A/B window cursors, and the Results table with average and RMS values, energy and charge.
+**Measurement picker** — the *Choose…* popover: 37 items in five groups, an App/Scope source per item, and the cost of the scope queries.
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="screenshots/power-analysis-light.png">
-  <img alt="Power analysis view: V, I and P lanes with the results table" src="screenshots/power-analysis-dark.png">
-</picture>
+![Measurement picker with 37 items](screenshots/measurement-picker.png)
+
+**Power analysis view** — V, I and P = v·i from a RAW memory read, A/B window cursors on a current pulse, and the Results table.
+
+![Power analysis view](screenshots/power-analysis.png)
+
+**Save Canvas** — the PNG written by *Save Canvas*: plot, capture settings and the table of measurements.
+
+<img alt="PNG written by Save Canvas" src="screenshots/save-canvas.png" width="480">
 
 ## Requirements
 
@@ -102,6 +97,28 @@ The footer of the picker shows the cost of the current scope-sourced selection (
 Why Pavg and not Prms: energy is the integral of v·i, so `E = Pavg · Δt`. `Prms = sqrt(mean(p²))` has no physical meaning and overestimates energy for pulsed loads. **Irms** matters for I²R heating of cables and fuses; **Vrms · Irms** is the apparent power S and `Pavg / S` is the power factor.
 
 Samples where the ADC clipped (raw 0 or 255) are excluded from every statistic and counted (warning row).
+
+## Saving and analysing RAW data
+
+**Save RAW (.npz)** in the Scope view reads the full internal memory of **every enabled channel** of the *stopped* scope (Single, or Stop first) and downloads `DS1054Z_raw_<timestamp>.npz`. It shows progress and a Cancel button. Time grows with channels × points (on a real scope, 3 channels × 6 M points took 48.6 s at 0.37 MB/s), so switch off channels you do not need or lower the memory depth first.
+
+The file holds `meta_json` and one `raw_ch<n>` array per channel:
+
+- `meta_json` — JSON text: `n` (points), `dt` and `t0` (sample interval and time of the first sample, s), `v_ch` / `i_ch` (the pair the Power analysis view opens), and `channels`, the RAW preamble of each channel (`yinc`, `yorig`, `yref`, …).
+- `raw_ch<n>` — `uint8` samples straight from the scope; raw `0` and `255` mean the ADC clipped.
+
+Open it in **Power analysis → Open…** (V and I pair), or read it from Python:
+
+```python
+import json, numpy as np
+z = np.load("DS1054Z_raw_20261130_151540.npz")
+meta = json.loads(str(z["meta_json"]))
+p = meta["channels"]["1"]                                  # RAW preamble of CH1
+raw = z["raw_ch1"].astype(float)
+v = (raw - p["yorig"] - p["yref"]) * p["yinc"]              # volts
+v[(z["raw_ch1"] == 0) | (z["raw_ch1"] == 255)] = np.nan     # clipped samples
+t = meta["t0"] + np.arange(meta["n"]) * meta["dt"]         # seconds
+```
 
 ## Debug logging
 

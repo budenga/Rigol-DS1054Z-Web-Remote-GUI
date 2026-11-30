@@ -13,6 +13,7 @@ All notable changes to this project are listed here. Versions follow [Semantic V
 - Fake scope: `meas_delay_s` (0.4 s per `:MEAS:ITEM?` with `run.py --fake`), `:MEAS:ITEM?` answered for all 37 items.
 
 ### Changed
+- README screenshots are light-theme only and cover the new Scope view features; new README section on saving and analysing RAW data.
 - A Single/Repeat capture is now shown as soon as its waveforms are read (about 1 s after the stop); scope measurements arrive afterwards in `capture_params` instead of delaying the image by ~0.4 s per item (about 10 s with the 18 default queries). Repeat re-arms only after they are read.
 - Measurements default to the **app**: a fresh install sends no `:MEAS:ITEM?` at all. Existing users keep their six items (Freq, Period, Vpp, Vrms, Vmax, Vmin) but now computed by the app; switch the default source to *Scope* in the picker to get the scope's own values back.
 - `.npz` files saved from the Scope view store V and I once (`raw_ch<n>`), not twice.
