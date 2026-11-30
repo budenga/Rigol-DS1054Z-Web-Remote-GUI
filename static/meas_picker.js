@@ -32,15 +32,16 @@ export function initMeasPicker(api) {
         const scroll = pop.scrollTop;
         const cfg = api.getConfig();
         const parts = [];
+        const hs = !!api.hideSource;
         parts.push(`<div class="mp-head">
             <h3>Measurements</h3>
-            <div class="mp-default" role="radiogroup" aria-label="Default source">
+            ${hs ? '' : `<div class="mp-default" role="radiogroup" aria-label="Default source">
                 <span>Default source</span>
                 <div class="segmented small">
                     <button role="radio" data-def="app" aria-checked="${cfg.defaultSource === 'app'}" title="${_esc(SRC_HELP.app)}">App</button>
                     <button role="radio" data-def="scope" aria-checked="${cfg.defaultSource === 'scope'}" title="${_esc(SRC_HELP.scope)}">Scope</button>
                 </div>
-            </div>
+            </div>`}
         </div>`);
         for (const [group, items] of GROUPS) {
             parts.push(`<h4>${_esc(group)} <small>${items.length}</small></h4><ul class="mp-list">`);
@@ -59,16 +60,16 @@ export function initMeasPicker(api) {
                         <span class="mp-name" title="${_esc(item)}">${_esc(label)}</span></label>
                     <span class="mp-unit">${_esc(unit === 'count' ? '#' : unit)}${approx}</span>
                     ${pair}
-                    <div class="segmented small mp-src" role="radiogroup" aria-label="Source of ${_esc(label)}">
+                    ${hs ? '' : `<div class="segmented small mp-src" role="radiogroup" aria-label="Source of ${_esc(label)}">
                         <button role="radio" data-src="app" aria-checked="${src === 'app'}" ${e ? '' : 'disabled'} title="${_esc(SRC_HELP.app)}">App</button>
                         <button role="radio" data-src="scope" aria-checked="${src === 'scope'}" ${e ? '' : 'disabled'} title="${_esc(SRC_HELP.scope)}">Scope</button>
-                    </div>
+                    </div>`}
                 </li>`);
             }
             parts.push('</ul>');
         }
         parts.push(`<div class="mp-foot">
-            <span class="mp-cost" id="meas-cost"></span>
+            ${hs ? '<span class="mp-cost">Computed by the app on the A–B window</span>' : '<span class="mp-cost" id="meas-cost"></span>'}
             <button class="btn" data-act="reset">Reset to default</button>
         </div>`);
         pop.innerHTML = parts.join('');

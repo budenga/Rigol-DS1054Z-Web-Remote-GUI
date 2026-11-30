@@ -320,26 +320,32 @@ def measure_window(mc: MultiCapture, t0: float, t1: float, ch: int, items: list[
 # ---------------------------------------------------------------------------
 
 def export_csv_iter(mc: MultiCapture, t0: float, t1: float, chans: list[int],
-                    p_pair: tuple[int, int] | None = None) -> Iterator[str]:
-    """``t_s,ch<n>...[,p]`` rows of the window; refuses windows above 2 M samples."""
+                    p_pair: tuple[int, int] | None = None, step: int = 1,
+                    force: bool = False) -> Iterator[str]:
+    """``t_s,ch<n>...[,p]`` rows of the window (every ``step``-th sample).
+
+    Refuses more than 2 M rows (no silent decimation) unless ``force``.
+    """
     a, b = an.window_indices(mc, t0, t1)
-    n = b - a + 1
-    if n > an.MAX_CSV_EXPORT:
+    step = max(1, int(step))
+    n = (b - a) // step + 1 if b >= a else 0
+    if n > an.MAX_CSV_EXPORT and not force:
         raise an.WindowTooLarge(
-            f"Window has {n:,} samples; CSV export is limited to {an.MAX_CSV_EXPORT:,}. "
-            "Narrow the window.")
+            f"Window has {n:,} rows; CSV export is limited to {an.MAX_CSV_EXPORT:,}. "
+            "Narrow the window or decimate (--every / --max-points).")
     chans = [c for c in chans if c in mc.channels]
     head = ["t_s"] + [f"ch{c}" for c in chans] + (["p"] if p_pair else [])
     yield ",".join(head) + "\n"
     if n <= 0:
         return
     fmt = ["%.9e"] + ["%.6e"] * (len(head) - 1)
-    for k0, k1 in an._blocks(a, b):
-        cols = [mc.t0 + np.arange(k0, k1, dtype=np.float64) * mc.dt]
-        cols += [mc.volts(c)[k0:k1].astype(np.float64) for c in chans]
+    for k0 in range(a, b + 1, step * an.BLOCK):
+        idx = np.arange(k0, min(b + 1, k0 + step * an.BLOCK), step)
+        cols = [mc.t0 + idx.astype(np.float64) * mc.dt]
+        cols += [mc.volts(c)[idx].astype(np.float64) for c in chans]
         if p_pair:
-            cols.append(mc.volts(p_pair[0])[k0:k1].astype(np.float64)
-                        * mc.volts(p_pair[1])[k0:k1].astype(np.float64))
+            cols.append(mc.volts(p_pair[0])[idx].astype(np.float64)
+                        * mc.volts(p_pair[1])[idx].astype(np.float64))
         buf = io.StringIO()
         np.savetxt(buf, np.column_stack(cols), fmt=fmt, delimiter=",")
         yield buf.getvalue().replace("nan", "")

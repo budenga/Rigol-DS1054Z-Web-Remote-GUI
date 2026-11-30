@@ -14,10 +14,12 @@ import { niceTicks, timeAxisFormatter, formatSI } from './format.js';
 
 const M = { l: 66, r: 14, t: 8, b: 44 };   // plot margins (px); b holds axis labels + cursor handles
 const GAP = 8;
-const LANES = [
-    { id: 'v', label: 'V', unit: 'V', color: 'ch1' },
-    { id: 'i', label: 'I', unit: 'A', color: 'ch4' },
-    { id: 'p', label: 'P', unit: 'W', color: 'math' },
+/** The Power analysis lanes. A lane may carry `token` (a theme colour name); without one the V and I
+ *  lanes use the channel colours of the chosen channels (hooks.getChannelColors) and P the math colour. */
+export const POWER_LANES = [
+    { id: 'v', label: 'V', unit: 'V' },
+    { id: 'i', label: 'I', unit: 'A' },
+    { id: 'p', label: 'P', unit: 'W' },
 ];
 const HANDLE_R = 9;
 
@@ -26,9 +28,11 @@ export class Plot {
      * @param {HTMLCanvasElement} canvas
      * @param {{onWindow:(a:number,b:number,final:boolean)=>void, onView:(v0:number,v1:number)=>void,
      *          getColors:()=>object, getChannelColors:()=>{v:string,i:string}}} hooks
+     * @param {{id:string,label:string,unit:string,token?:string}[]} [lanes] one lane each, top to bottom
      */
-    constructor(canvas, hooks) {
+    constructor(canvas, hooks, lanes = POWER_LANES) {
         this.canvas = canvas;
+        this.lanesDef = lanes;
         this.ctx = canvas.getContext('2d');
         this.hooks = hooks;
         this.meta = null;                 // {t_start, t_end, dt, n}
@@ -62,6 +66,8 @@ export class Plot {
         this.draw();
     }
     setEnvelope(env) { this.env = env; this.draw(); }
+    /** Change the lanes (RAW viewer: one per visible channel + P). */
+    setLanes(lanes) { this.lanesDef = lanes; this._laneRange = {}; this.draw(); }
     setOverlay(lines) { this.overlay = lines; this.draw(); }
     setWindow(a, b) { this.win = { a: Math.min(a, b), b: Math.max(a, b) }; this.draw(); }
     setView(v0, v1) {
@@ -100,8 +106,9 @@ export class Plot {
 
     _lanes(h = this.h) {
         const inner = h - M.t - M.b;
-        const lh = Math.max(20, (inner - 2 * GAP) / 3);
-        return LANES.map((l, k) => ({ ...l, y0: M.t + k * (lh + GAP), y1: M.t + k * (lh + GAP) + lh }));
+        const nl = Math.max(1, this.lanesDef.length);
+        const lh = Math.max(20, (inner - (nl - 1) * GAP) / nl);
+        return this.lanesDef.map((l, k) => ({ ...l, y0: M.t + k * (lh + GAP), y1: M.t + k * (lh + GAP) + lh }));
     }
 
     _x(t, w = this.w) {
@@ -135,9 +142,10 @@ export class Plot {
         ctx.fillStyle = c['plot-bg'];
         ctx.fillRect(0, 0, w, h);
         const lanes = this._lanes(h);
+        if (!lanes.length) { ctx.restore(); return; }
         const fmtT = timeAxisFormatter(this.view.v1 - this.view.v0);
         const xOf = (t) => M.l + ((t - this.view.v0) / (this.view.v1 - this.view.v0)) * (w - M.l - M.r);
-        const env = this.env;
+        const envAll = this.env;
 
         ctx.font = '11px ui-monospace, Menlo, Consolas, monospace';
         ctx.textBaseline = 'middle';
@@ -145,7 +153,10 @@ export class Plot {
         const xTicks = niceTicks(this.view.v0, this.view.v1, Math.max(3, Math.floor((w - M.l - M.r) / 110)));
 
         for (const lane of lanes) {
-            const color = lane.id === 'v' ? chColors.v : lane.id === 'i' ? chColors.i : c.math;
+            // an envelope that predates a lane change lacks that lane: draw it empty until the new one arrives
+            const env = this._hasLane(envAll, lane.id) ? envAll : (envAll && envAll.mode === 'empty' ? envAll : null);
+            const color = lane.token ? c[lane.token]
+                : lane.id === 'v' ? chColors.v : lane.id === 'i' ? chColors.i : c.math;
             const [lo, hi] = this._range(lane.id, env);
             const yOf = (v) => lane.y1 - ((v - lo) / (hi - lo)) * (lane.y1 - lane.y0);
             this._laneRange[lane.id] = { lo, hi, yOf, lane };
@@ -220,7 +231,7 @@ export class Plot {
         }
 
         // time axis labels
-        const axisY = lanes[2].y1 + 12;
+        const axisY = lanes[lanes.length - 1].y1 + 12;
         ctx.fillStyle = c['text-dim'];
         ctx.textAlign = 'center';
         for (const t of xTicks) {
@@ -249,6 +260,13 @@ export class Plot {
             ctx.fillText(opts.footer, 8, h - 8);
         }
         ctx.restore();
+    }
+
+    _hasLane(env, id) {
+        if (!env) return false;
+        if (env.mode === 'samples') return Array.isArray(env[id]);
+        if (env.mode === 'envelope') return Array.isArray(env[`${id}_min`]);
+        return false;
     }
 
     _allNull(id, env) {
@@ -324,7 +342,7 @@ export class Plot {
     _drawCursor(ctx, w, lanes, x, name, color, active) {
         if (x < M.l - 1 || x > w - M.r + 1) return;
         const top = lanes[0].y0;
-        const bottom = lanes[2].y1;
+        const bottom = lanes[lanes.length - 1].y1;
         ctx.strokeStyle = color;
         ctx.lineWidth = active ? 1.75 : 1.25;
         ctx.setLineDash([6, 4]);
@@ -356,7 +374,7 @@ export class Plot {
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(Math.round(x) + 0.5, lanes[0].y0);
-        ctx.lineTo(Math.round(x) + 0.5, lanes[2].y1);
+        ctx.lineTo(Math.round(x) + 0.5, lanes[lanes.length - 1].y1);
         ctx.stroke();
         const t = this._t(x);
         const vals = this._sampleAt(t);
@@ -365,7 +383,7 @@ export class Plot {
             : Math.abs(r.hi - r.lo) <= Math.abs(r.hi) * 0.005 ? formatSI(r.hi, u)
             : `${formatSI(r.lo, u)} … ${formatSI(r.hi, u)}`);
         const fmtT = timeAxisFormatter(this.view.v1 - this.view.v0);
-        const text = `t ${fmtT(t)}   V ${fmt(vals.v, 'V')}   I ${fmt(vals.i, 'A')}   P ${fmt(vals.p, 'W')}`;
+        const text = `t ${fmtT(t)}` + this.lanesDef.map((l) => `   ${l.label} ${fmt(vals[l.id], l.unit)}`).join('');
         ctx.font = '11px ui-monospace, Menlo, Consolas, monospace';
         const tw = ctx.measureText(text).width + 14;
         const bx = Math.min(Math.max(M.l + 4, x + 10), w - M.r - tw - 4);
@@ -383,6 +401,7 @@ export class Plot {
         const env = this.env;
         if (!env || env.mode === 'empty' || !this.meta) return null;
         const pick = (id) => {
+            if (!this._hasLane(env, id)) return { lo: null, hi: null };
             if (env.mode === 'samples') {
                 const ts = env.t;
                 let lo = 0, hi = ts.length - 1;
@@ -397,7 +416,9 @@ export class Plot {
             const b = env[`${id}_max`][k];
             return a === null ? { lo: null, hi: null } : { lo: a, hi: b };
         };
-        return { v: pick('v'), i: pick('i'), p: pick('p') };
+        const out = {};
+        for (const l of this.lanesDef) out[l.id] = pick(l.id);
+        return out;
     }
 
     _drawOverlay(ctx, w, c, h = this.h) {
@@ -446,7 +467,7 @@ export class Plot {
     _hitCursor(p) {
         if (!this.meta) return null;
         const lanes = this._lanes();
-        const bottom = lanes[2].y1;
+        const bottom = lanes[lanes.length - 1].y1;
         const inLanes = p.y >= lanes[0].y0 && p.y <= bottom + 40;
         if (!inLanes) return null;
         const da = Math.abs(p.x - this._x(this.win.a));

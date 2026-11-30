@@ -17,6 +17,7 @@ import { initCursors, updateCursorState } from './cursors.js';
 import { initTheme, cycleTheme } from './theme.js';
 import { initAcquisition, doCapture } from './acquisition.js';
 import { initAnalysisView, onViewActive } from './analysis/view.js';
+import { initRawView, onRawViewActive } from './rawview/view.js';
 import { sendParamsNow } from './paramsync.js';
 import { on, emit, loadPref, savePref } from './bus.js';
 import { toast } from './toast.js';
@@ -130,13 +131,17 @@ function _initViews() {
         for (const t of tabs) t.setAttribute('aria-selected', String(t.dataset.view === view));
         document.getElementById('view-scope').hidden = view !== 'scope';
         document.getElementById('view-analysis').hidden = view !== 'analysis';
+        document.getElementById('view-rawview').hidden = view !== 'rawview';
         savePref('ds1054z.view', view);
         emit('viewchange', view);
         if (view === 'analysis') onViewActive();
+        else if (view === 'rawview') onRawViewActive();
         else window.dispatchEvent(new Event('resize'));
     };
     for (const t of tabs) t.addEventListener('click', () => show(t.dataset.view));
-    show(loadPref('ds1054z.view', 'scope') === 'analysis' ? 'analysis' : 'scope');
+    const saved = loadPref('ds1054z.view', 'scope');
+    show(['analysis', 'rawview'].includes(saved) ? saved : 'scope');
+    on('request_view', (v) => show(v));
     return show;
 }
 
@@ -165,6 +170,7 @@ document.addEventListener('DOMContentLoaded', () => {
     initCursors(document.getElementById('scope-canvas'));
     initAcquisition();
     initAnalysisView();
+    initRawView();
     _initViews();
     _initKeys();
     _connect();

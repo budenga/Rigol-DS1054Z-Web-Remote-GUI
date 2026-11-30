@@ -15,6 +15,7 @@ import { setCaptureSource } from '../acquisition.js';
 import { registerParamSource, syncParams, scopeCost, costText } from '../paramsync.js';
 import { openPopover, closePopover } from '../popover.js';
 import { Plot } from './plot.js';
+import { throttle, debounce } from '../timing.js';
 import { initParams, getScopeSpecs } from './params.js';
 import { renderResults, overlayLines } from './results.js';
 import { formatTime, parseTime, formatInt } from './format.js';
@@ -37,23 +38,6 @@ let pendingFile = null;
 let els = {};
 
 // --- helpers ---
-
-function throttle(fn, ms) {
-    let last = 0, timer = 0, args = null;
-    return (...a) => {
-        args = a;
-        const now = performance.now();
-        if (now - last >= ms) { last = now; clearTimeout(timer); timer = 0; fn(...a); }
-        else if (!timer) {
-            timer = setTimeout(() => { timer = 0; last = performance.now(); fn(...args); }, ms - (now - last));
-        }
-    };
-}
-
-function debounce(fn, ms) {
-    let t = 0;
-    return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
-}
 
 const isVisible = () => !els.view.hidden;
 const mdepLabel = (n) => (n >= 1e6 ? `${n / 1e6} Mpts` : `${n / 1e3} kpts`);

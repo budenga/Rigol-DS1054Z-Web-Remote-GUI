@@ -19,7 +19,7 @@ import {
 import { composeCanvasPng } from './canvas_export.js';
 import { getMeasurementTable } from './measurements.js';
 import { formatSI } from './controls.js';
-import { on } from './bus.js';
+import { on, emit } from './bus.js';
 import { toast } from './toast.js';
 
 let _overlayVisible = false;
@@ -122,7 +122,8 @@ function _initSaveRaw() {
             }
             _downloadBlob(await r.blob(), _rawFilename());
             const mb = (d.bytes_per_s / 1e6).toFixed(2);
-            toast(`RAW saved: ${d.n.toLocaleString('en-US')} points × ${d.channels.length} ch in ${d.seconds.toFixed(1)} s (${mb} MB/s)`, 'ok');
+            toast(`RAW saved: ${d.n.toLocaleString('en-US')} points × ${d.channels.length} ch in ${d.seconds.toFixed(1)} s (${mb} MB/s)`, 'ok', undefined,
+                { label: 'Open in RAW viewer', onClick: () => emit('rawview_open_dump', d.id) });
         } catch {
             toast('Cannot reach the server to download the RAW file', 'error');
         }
