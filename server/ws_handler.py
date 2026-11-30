@@ -28,11 +28,12 @@ from rigol.acquisition import AcquisitionManager, valid_param_spec
 from rigol.measure import valid_app_spec
 from rigol.transport import TransportError
 from .analysis_service import AnalysisService
-from .rawview_service import RawViewService
+from .rawview_service import RawViewConfig, RawViewService
 from .hub import ClientHub, ClientSession
 
 log = logging.getLogger(__name__)
 
+_bg_tasks: set = set()          # keeps running Save RAW tasks alive
 PENDING_KINDS = ("analysis_window", "analysis_view", "rawview_window", "rawview_view")
 MAX_PARAMS = 200
 MAX_APP_PARAMS = 600        # 37 items x 4 channels, plus two-source pairs
@@ -51,6 +52,8 @@ async def handle_websocket(
     rawview: RawViewService,
 ) -> None:
     session = ClientSession(ws)
+    session.rv = RawViewConfig()
+    rawview.attach(session.rv)
     hub.add(session)
     tasks = [
         asyncio.create_task(_command_worker(session, manager, analysis, rawview), name="ws-commands"),
@@ -63,7 +66,7 @@ async def handle_websocket(
         meta = analysis.meta()
         if meta:
             await session.send_json({"type": "analysis_meta", "data": meta})
-        await session.send_json({"type": "rawview_state", "data": rawview.state()})
+        await session.send_json({"type": "rawview_state", "data": rawview.state(session.rv)})
         rmeta = rawview.meta()
         if rmeta:
             await session.send_json({"type": "rawview_meta", "data": rmeta})
@@ -137,7 +140,12 @@ async def _dispatch(session, manager, analysis, rawview, msg: dict) -> None:
     elif t == "raw_capture":
         await manager.raw_capture(str(msg.get("mode", "single")))
     elif t == "raw_save":
-        await manager.dump_raw()
+        # a RAW read takes seconds to minutes: run it as a task so this tab's other messages are not
+        # blocked meanwhile (the busy guards live in dump_raw); `req` is echoed so only this tab downloads
+        req = msg.get("req") if isinstance(msg.get("req"), (int, str)) else None
+        task = asyncio.create_task(manager.dump_raw(req), name="raw-save")
+        _bg_tasks.add(task)
+        task.add_done_callback(_bg_tasks.discard)
     elif t == "screenshot":
         args = msg.get("args") or {}
         try:
@@ -160,7 +168,8 @@ async def _dispatch(session, manager, analysis, rawview, msg: dict) -> None:
     elif t == "analysis_hold":
         await analysis.set_hold(bool(msg.get("on")))
     elif t == "rawview_config":
-        warn = await rawview.configure(msg)
+        warn = await rawview.configure(session.rv, msg)
+        await session.send_json({"type": "rawview_state", "data": rawview.state(session.rv)})
         if warn:
             await session.send_json({"type": "toast", "level": "warn", "msg": warn})
     else:
@@ -199,15 +208,16 @@ async def _answer(session: ClientSession, analysis: AnalysisService, rawview: Ra
         return
     prefix, what = kind.split("_", 1)                 # ("analysis" | "rawview", "window" | "view")
     service = analysis if prefix == "analysis" else rawview
+    args = () if prefix == "analysis" else (session.rv,)
     if what == "window":
-        stats, rev = await service.stats(t0, t1)
+        stats, rev = await service.stats(*args, t0, t1)
         if kind in session.pending:
             return                                  # superseded while computing: drop
         await session.send_json(
             {"type": f"{prefix}_stats", "data": {"req": req, "rev": rev, "stats": stats}})
     else:
         width = int(_num(msg.get("width"), 800))
-        env, rev = await service.envelope(t0, t1, width)
+        env, rev = await service.envelope(*args, t0, t1, width)
         if kind in session.pending:
             return
         await session.send_json(

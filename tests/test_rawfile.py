@@ -256,3 +256,82 @@ def test_csv_export_rows_columns_and_guard(monkeypatch):
     assert "".join(forced).count("\n") == N + 1
     dec = "".join(rf.export_csv_iter(mc, mc.t_start, mc.t_end, [1], step=40)).count("\n")
     assert dec == N // 40 + 1 and N // 40 <= 1000                        # decimated rows fit the guard
+
+
+# --- review findings -----------------------------------------------------------------------
+
+def test_scope_params_survive_open_and_save_again():
+    mc = make()
+    cap = an._build(3, 5.0, "raw", 1, 4, -0.1, DT, mc.channels[1].raw, mc.channels[4].raw,
+                    mc.channels[1].pre, mc.channels[4].pre, {"VAVG,CHAN1": 22.7, "FREQuency,CHAN2": None}, {})
+    f = io.BytesIO()
+    an.save_npz(cap, f, channels={c: (mc.channels[c].raw, mc.channels[c].pre) for c in (1, 2, 4)})
+    opened = rf.load(f.getvalue(), "a.npz")
+    assert opened.scope_params == {"VAVG,CHAN1": 22.7, "FREQuency,CHAN2": None}
+    again = io.BytesIO()
+    rf.save_npz(opened, again)
+    assert an.load_npz(io.BytesIO(again.getvalue())).scope_params == {"VAVG,CHAN1": 22.7, "FREQuency,CHAN2": None}
+
+
+def test_two_channels_are_not_a_pair_unless_the_file_says_so():
+    mc = make()
+    mc.channels = {1: mc.channels[1], 2: mc.channels[2]}
+    mc.v_ch = mc.i_ch = None
+    back = rf.load(to_bytes(mc), "x.npz")
+    assert (back.v_ch, back.i_ch) == (None, None)
+    assert an.load_npz(io.BytesIO(to_bytes(mc))).v_ch == 1               # analysis still needs two channels
+    mc.v_ch, mc.i_ch = 2, 1
+    assert (rf.load(to_bytes(mc), "x.npz").v_ch, rf.load(to_bytes(mc), "x.npz").i_ch) == (2, 1)
+    mc.v_ch, mc.i_ch = 1, 4                                               # a pair naming a channel that is not there
+    assert rf.load(to_bytes(mc), "x.npz").v_ch is None
+
+
+def _npz_with(meta_changes=None, drop=(), **arrays):
+    mc = make()
+    good = json.loads(str(np.load(io.BytesIO(to_bytes(mc)))["meta_json"]))
+    good.update(meta_changes or {})
+    base = {f"raw_ch{c}": mc.channels[c].raw for c in (1, 2, 4) if f"raw_ch{c}" not in drop}
+    base.update(arrays)
+    buf = io.BytesIO()
+    np.savez(buf, meta_json=np.array(json.dumps(good)), **base)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("what,payload,match", [
+    ("0-d array", lambda: _npz_with(raw_ch1=np.array(5, dtype=np.uint8)), "one-dimensional"),
+    ("2-d array", lambda: _npz_with(raw_ch1=np.zeros((4, 4), np.uint8)), "one-dimensional"),
+    ("float bytes", lambda: _npz_with(raw_ch1=np.zeros(9)), "bytes"),
+    ("channels as a list", lambda: _npz_with({"channels": [1, 2]}), "object"),
+    ("channel 9", lambda: _npz_with({"channels": {"9": {}}}), "outside"),
+    ("channel 0", lambda: _npz_with({"channels": {"0": {}}}), "outside"),
+    ("channel 01", lambda: _npz_with({"channels": {"01": {}}}), "outside"),
+    ("channel text", lambda: _npz_with({"channels": {"x": {}}}), "Bad channel"),
+    ("text preamble field", lambda: _npz_with({"channels": {"1": {"fmt": 0, "typ": 2, "points": 9, "count": 1, "xinc": 1, "xorig": 0, "xref": 0, "yinc": "a", "yorig": 0, "yref": 0}}}), "finite number"),
+    ("preamble missing fields", lambda: _npz_with({"channels": {"1": {"fmt": 0}}}), "Malformed preamble"),
+    ("preamble not an object", lambda: _npz_with({"channels": {"1": 5}}), "not an object"),
+    ("dt infinite", lambda: _npz_with({"dt": float("inf")}), "dt"),
+    ("dt nan", lambda: _npz_with({"dt": float("nan")}), "dt"),
+    ("dt text", lambda: _npz_with({"dt": "x"}), "dt"),
+    ("dt zero", lambda: _npz_with({"dt": 0}), "usable"),
+    ("t0 infinite", lambda: _npz_with({"t0": float("-inf")}), "t0"),
+    ("version", lambda: _npz_with({"version": 99}), "version"),
+    ("meta not json", lambda: (lambda b: (np.savez(b, meta_json=np.array("{{")), b.getvalue())[1])(io.BytesIO()), "metadata"),
+    ("one sample", lambda: _npz_with(raw_ch1=np.zeros(1, np.uint8), raw_ch2=np.zeros(1, np.uint8), raw_ch4=np.zeros(1, np.uint8)), "usable"),
+])
+def test_malformed_npz_is_a_rawfile_error(what, payload, match):
+    with pytest.raises(rf.RawFileError, match=match):
+        rf.load(payload(), "bad.npz")
+
+
+def test_npz_size_limit_reads_only_the_directory(monkeypatch):
+    zeros = io.BytesIO()
+    np.savez_compressed(zeros, meta_json=np.array("{}"), raw_ch1=np.zeros(3_000_000, np.uint8))
+    assert len(zeros.getvalue()) < 20_000                                   # a few KB claim 3 MB
+    monkeypatch.setattr(an, "MAX_NPZ_UNPACKED", 1_000_000)
+    with pytest.raises(rf.RawFileError, match="unpack"):
+        rf.load(zeros.getvalue(), "z.npz")
+    with pytest.raises(an.AnalysisError, match="unpack"):
+        an.load_npz(io.BytesIO(zeros.getvalue()))
+    monkeypatch.setattr(an, "MAX_NPZ_UNPACKED", 500_000_000)
+    with pytest.raises(rf.RawFileError, match="version|meta"):              # past the size check, fails later
+        rf.load(zeros.getvalue(), "z.npz")

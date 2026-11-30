@@ -26,6 +26,7 @@ class ClientSession:
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     alive: bool = True
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)   # one frame on the wire at a time
+    rv: object = None                                       # this tab's RawViewConfig (server/rawview_service.py)
 
     async def send_json(self, msg: dict) -> None:
         async with self.send_lock:

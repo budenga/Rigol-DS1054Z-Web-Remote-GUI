@@ -85,7 +85,8 @@ async def lifespan(app: FastAPI):
     _manager = AcquisitionManager(_scope, _hub, params_provider=_hub.params_union,
                                   app_params_provider=_hub.app_params_union)
     _analysis = AnalysisService(_hub, raw_pending=lambda: _manager.then_raw)
-    _rawview = RawViewService(_hub, last_dump=lambda: _manager.last_dump)
+    _rawview = RawViewService(_hub, last_dump=lambda: _manager.last_dump,
+                              pair_provider=lambda: (_analysis.v_ch, _analysis.i_ch))
     _manager.raw_channels_provider = lambda: [_analysis.v_ch, _analysis.i_ch]
     _manager.capture_listeners.append(_analysis.on_screen_capture)
     _manager.params_listeners.append(_analysis.on_capture_params)
@@ -145,15 +146,18 @@ async def scope_raw_npz(id: int | None = None):
     dump_id, ts, res = dump
     if id is not None and id != dump_id:
         return _err(409, "A newer RAW read replaced this one; save again")
+    # The V/I pair of the Power analysis view only goes into the file when both channels are in the read;
+    # otherwise the file records "no pair" (the first channels stand in for analysis.load_npz only).
     v_ch, i_ch = _analysis.v_ch, _analysis.i_ch
-    if v_ch not in res.raw or i_ch not in res.raw:
+    pair = (v_ch, i_ch) if v_ch != i_ch and v_ch in res.raw and i_ch in res.raw else None
+    if pair is None:
         v_ch = res.channels[0]
         i_ch = res.channels[1] if len(res.channels) > 1 else v_ch
 
     def build() -> bytes:
         cap = an.from_raw(res, v_ch, i_ch, meta={"source": "scope_view"}, id_=dump_id, ts=ts)
         buf = io.BytesIO()
-        an.save_npz(cap, buf, channels={c: (res.raw[c], res.preambles[c]) for c in res.channels})
+        an.save_npz(cap, buf, channels={c: (res.raw[c], res.preambles[c]) for c in res.channels}, pair=pair)
         return buf.getvalue()
 
     data = await asyncio.to_thread(build)
@@ -230,7 +234,8 @@ async def rawview_export_npz(rev: int | None = None):
 
 @app.get("/rawview/export.csv")
 async def rawview_export_csv(t0: float | None = None, t1: float | None = None,
-                             rev: int | None = None):
+                             rev: int | None = None, ch: str | None = None, vi: str | None = None):
+    """``ch`` = comma-separated channels (default: all), ``vi`` = "v,i" adds the p = v*i column."""
     mc = _rawview.current if _rawview else None
     if mc is None:
         return _err(404, "No file open")
@@ -244,9 +249,16 @@ async def rawview_export_csv(t0: float | None = None, t1: float | None = None,
     if hi - lo + 1 > an.MAX_CSV_EXPORT:
         return _err(413, f"Window has {hi - lo + 1:,} samples; CSV export is limited to "
                          f"{an.MAX_CSV_EXPORT:,}. Narrow the window.")
+    try:
+        chans = [int(x) for x in ch.split(",") if x.strip()] if ch else None
+        pair = tuple(int(x) for x in vi.split(",")) if vi else None
+        if pair is not None and (len(pair) != 2 or pair[0] == pair[1] or any(c not in mc.channels for c in pair)):
+            raise ValueError
+    except ValueError:
+        return _err(400, "ch must be a list of channel numbers and vi a pair of different channels of the file")
     name = f"DS1054Z_rawview_{_stamp(mc)}.csv"
     return StreamingResponse(
-        _rawview.csv_iter(a, b), media_type="text/csv",
+        _rawview.csv_iter(a, b, chans, pair), media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{quote(name)}"'})
 
 

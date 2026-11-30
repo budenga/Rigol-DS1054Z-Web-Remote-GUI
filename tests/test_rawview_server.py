@@ -145,10 +145,14 @@ def test_export_endpoints_and_their_guards(client, monkeypatch):
     assert npz.content[:2] == b"PK" and 'filename="mine.npz"' in npz.headers["content-disposition"]
     back = rf.load(npz.content, "b.npz")                   # bit-exact
     assert back.channels[2].raw.tobytes() == make().channels[2].raw.tobytes()
-    csv = client.get("/rawview/export.csv", params={"t0": 0.0, "t1": 0.0005, "rev": rev})
+    csv = client.get("/rawview/export.csv", params={"t0": 0.0, "t1": 0.0005, "rev": rev, "vi": "1,4"})
     lines = csv.text.strip().split("\n")
     assert lines[0] == "t_s,ch1_V,ch2_V,ch4_A,p_W" and 40 < len(lines) < 60
     assert client.get("/rawview/export.csv", params={"rev": rev + 5}).status_code == 409
+    plain = client.get("/rawview/export.csv", params={"t0": 0.0, "t1": 0.0001, "ch": "2"})
+    assert plain.text.splitlines()[0] == "t_s,ch2_V"                       # no pair given: all volts, no p column
+    for bad in ({"ch": "x"}, {"vi": "1"}, {"vi": "1,1"}, {"vi": "1,3"}):
+        assert client.get("/rawview/export.csv", params=bad).status_code == 400
     assert client.get("/rawview/export.csv", params={"t0": "nan"}).status_code == 400
     monkeypatch.setattr(an, "MAX_CSV_EXPORT", 500)
     big = client.get("/rawview/export.csv", params={"rev": rev})
@@ -163,3 +167,168 @@ def test_the_app_csv_export_opens_in_the_viewer(client):
     r = client.post("/rawview/import", params={"name": "data.csv"}, content="\n".join(text).encode())
     assert r.status_code == 200 and r.json()["meta"]["source"] == "csv" and r.json()["meta"]["channels"] == [1, 2]
     assert client.get("/rawview/export.npz").status_code == 200
+
+
+# --- findings of the independent review ------------------------------------------------------
+
+def _two_channel_file(ch=(1, 2), pair="auto"):
+    mc = make()
+    mc.channels = {c: mc.channels[c] for c in ch}
+    mc.v_ch, mc.i_ch = (None, None) if pair is None else pair if pair != "auto" else (ch[0], ch[1])
+    return to_bytes(mc)
+
+
+def test_a_ch1_ch2_save_raw_is_not_a_power_measurement(client):
+    """Two channels do not make a V/I pair: all volts, no P lane, no power block, volts in the CSV."""
+    with client.websocket_connect("/ws") as ws:
+        drain_initial(ws)
+        ws.send_text(json.dumps({"type": "acq", "cmd": "single"}))
+        recv_until(ws, lambda m: m.get("type") == "capture")
+        recv_until(ws, lambda m: m.get("type") == "acq_state" and not m["data"]["armed"]
+                   and m["data"]["trig_status"] == "STOP")
+        appmod._analysis.v_ch, appmod._analysis.i_ch = 1, 3          # the Power analysis pair: CH3 is not in the read
+        ws.send_text(json.dumps({"type": "control", "cmd": "set_channel_display", "args": {"ch": 2, "on": True}}))
+        ws.send_text(json.dumps({"type": "control", "cmd": "set_channel_display", "args": {"ch": 4, "on": False}}))
+        recv_until(ws, lambda m: m.get("type") == "state")
+        ws.send_text(json.dumps({"type": "acq", "cmd": "single"}))
+        recv_until(ws, lambda m: m.get("type") == "acq_state" and m["data"]["armed"])
+        recv_until(ws, lambda m: m.get("type") == "acq_state" and not m["data"]["armed"]
+                   and m["data"]["trig_status"] == "STOP")
+        ws.send_text(json.dumps({"type": "raw_save"}))
+        done = recv_until(ws, lambda m: m.get("type") == "raw_dump_done")["data"]
+        assert done["channels"] == [1, 2]
+        f = client.get("/scope/raw.npz", params={"id": done["id"]})
+        assert json.loads(str(np.load(io.BytesIO(f.content))["meta_json"]))["pair"] is None
+        assert rf.load(f.content, "f.npz").v_ch is None
+        r = client.post("/rawview/from-dump", params={"id": done["id"]})
+        assert r.status_code == 200 and r.json()["meta"]["v_ch"] is None and r.json()["meta"]["i_ch"] is None
+        state = recv_until(ws, lambda m: m.get("type") == "rawview_state")["data"]
+        assert state["v_ch"] is None and state["i_ch"] is None and state["visible"] == [1, 2]
+        ws.send_text(json.dumps({"type": "rawview_window", "req": 1, "t0": -1, "t1": 1}))
+        st = recv_until(ws, lambda m: m.get("type") == "rawview_stats")["data"]["stats"]
+        assert st["power"] is None
+        ws.send_text(json.dumps({"type": "rawview_view", "req": 2, "t0": -1, "t1": 1, "width": 50}))
+        env = recv_until(ws, lambda m: m.get("type") == "rawview_envelope")["data"]["env"]
+        assert "p_min" not in env
+        csv = client.get("/rawview/export.csv", params={"t0": 0, "t1": 1e-4})
+        assert csv.text.splitlines()[0] == "t_s,ch1_V,ch2_V"
+        # when both Power analysis channels are in the read, they are preselected
+        appmod._analysis.v_ch, appmod._analysis.i_ch = 2, 1
+        ws.send_text(json.dumps({"type": "raw_save"}))
+        done = recv_until(ws, lambda m: m.get("type") == "raw_dump_done")["data"]
+        r = client.post("/rawview/from-dump", params={"id": done["id"]})
+        assert (r.json()["meta"]["v_ch"], r.json()["meta"]["i_ch"]) == (2, 1)
+        assert json.loads(str(np.load(io.BytesIO(client.get("/scope/raw.npz").content))["meta_json"]))["pair"] == [2, 1]
+
+
+def test_old_files_keep_their_pair_and_new_files_without_one_have_none(client):
+    r = client.post("/rawview/import", params={"name": "a.npz"}, content=_two_channel_file((1, 2), pair=(1, 2)))
+    assert (r.json()["meta"]["v_ch"], r.json()["meta"]["i_ch"]) == (1, 2)
+    r = client.post("/rawview/import", params={"name": "b.npz"}, content=_two_channel_file((1, 2), pair=None))
+    assert r.json()["meta"]["v_ch"] is None
+    csv = rf.load(_two_channel_file((1, 2), pair=None), "x.npz")
+    assert list(rf.export_csv_iter(csv, csv.t_start, csv.t_start + 1e-4, [1, 2], None))[0] == "t_s,ch1_V,ch2_V\n"
+
+
+def test_each_tab_has_its_own_lanes_pair_and_measurements(client):
+    data = to_bytes(make())
+    with client.websocket_connect("/ws") as a, client.websocket_connect("/ws") as b:
+        for w in (a, b):
+            for _ in range(4):
+                w.receive_text()
+        client.post("/rawview/import", params={"name": "s.npz"}, content=data)
+        meta = recv_until(a, lambda m: m.get("type") == "rawview_meta")["data"]
+        recv_until(a, lambda m: m.get("type") == "rawview_state")
+        recv_until(b, lambda m: m.get("type") == "rawview_meta")
+        recv_until(b, lambda m: m.get("type") == "rawview_state")
+        a.send_text(json.dumps({"type": "rawview_config", "visible": [1], "v_ch": None, "i_ch": None,
+                                "meas": ["VPP,CHAN1"]}))
+        sa = recv_until(a, lambda m: m.get("type") == "rawview_state")["data"]
+        b.send_text(json.dumps({"type": "rawview_config", "meas": ["VMAX,CHAN2", "PWIDth,CHAN2"], "i_threshold": 3}))
+        sb = recv_until(b, lambda m: m.get("type") == "rawview_state")["data"]
+        assert sa["visible"] == [1] and sa["v_ch"] is None and sa["meas"] == ["VPP,CHAN1"]
+        assert sb["visible"] == [1, 2, 4] and (sb["v_ch"], sb["i_ch"]) == (1, 4)       # B kept its own view
+        assert sb["meas"] == ["VMAX,CHAN2", "PWIDth,CHAN2"] and sb["i_threshold"] == 3.0
+        for w, spec, other, only in ((a, "VPP,CHAN1", "VMAX,CHAN2", ["1"]), (b, "VMAX,CHAN2", "VPP,CHAN1", ["1", "2", "4"])):
+            w.send_text(json.dumps({"type": "rawview_window", "req": 1, "t0": meta["t_start"], "t1": meta["t_end"]}))
+            st = recv_until(w, lambda m: m.get("type") == "rawview_stats")["data"]["stats"]
+            assert list(st["channels"]) == only and spec in st["measure"] and other not in st["measure"]
+
+
+def test_malformed_uploads_are_a_400_not_a_500(client):
+    import zipfile
+    cases = {}
+    mc = make()
+    good = json.loads(str(np.load(io.BytesIO(to_bytes(mc)))["meta_json"]))
+
+    def npz(meta=None, **arrays):
+        m = dict(good)
+        m.update(meta or {})
+        buf = io.BytesIO()
+        base = {f"raw_ch{c}": mc.channels[c].raw for c in (1, 2, 4)}
+        base.update(arrays)
+        np.savez(buf, meta_json=np.array(json.dumps(m)), **base)
+        return buf.getvalue()
+
+    cases["0-d array"] = npz(raw_ch1=np.array(5, dtype=np.uint8))
+    cases["2-d array"] = npz(raw_ch1=np.zeros((10, 10), dtype=np.uint8))
+    cases["channels as list"] = npz({"channels": [1, 2]})
+    cases["channel 9"] = npz({"channels": {"9": good["channels"]["1"]}}, raw_ch9=mc.channels[1].raw)
+    cases["channel 0"] = npz({"channels": {"0": good["channels"]["1"]}}, raw_ch0=mc.channels[1].raw)
+    cases["text preamble"] = npz({"channels": {"1": dict(good["channels"]["1"], yinc="x")}})
+    cases["preamble not an object"] = npz({"channels": {"1": 5}})
+    cases["float raw"] = npz(raw_ch1=np.zeros(10, dtype=np.float64))
+    cases["dt inf"] = npz({"dt": 1e999})
+    cases["dt text"] = npz({"dt": "a"})
+    cases["dt zero"] = npz({"dt": 0})
+    cases["t0 nan"] = npz({"t0": float("nan")})
+    for name, payload in cases.items():
+        try:
+            r = client.post("/rawview/import", params={"name": "x.npz"}, content=payload)
+        except ValueError as exc:
+            raise AssertionError(f"{name}: {exc}") from exc
+        assert r.status_code == 400, (name, r.status_code, r.text[:200])
+        assert r.json()["ok"] is False
+    assert appmod._rawview.current is None                       # none of them replaced anything
+    # and the same through the Power analysis importer where it shares the checks
+    assert client.post("/analysis/import", params={"name": "x.npz"}, content=cases["dt inf"]).status_code == 400
+
+
+def test_an_npz_that_unpacks_to_too_much_is_refused_by_both_importers(client, monkeypatch):
+    monkeypatch.setattr(an, "MAX_NPZ_UNPACKED", 30_000)
+    big = to_bytes(make())                                        # 3 x 20 kB raw arrays compress to far less
+    assert len(big) < 30_000
+    r = client.post("/rawview/import", params={"name": "big.npz"}, content=big)
+    assert r.status_code == 400 and "unpack" in r.json()["error"]
+    r = client.post("/analysis/import", params={"name": "big.npz"}, content=big)
+    assert r.status_code == 400 and "unpack" in r.json()["error"]
+    monkeypatch.setattr(an, "MAX_NPZ_UNPACKED", 10_000_000)
+    assert client.post("/rawview/import", params={"name": "big.npz"}, content=big).status_code == 200
+
+
+def test_save_raw_does_not_block_the_tab_and_only_the_requesting_tab_is_named(client):
+    with client.websocket_connect("/ws") as a, client.websocket_connect("/ws") as b:
+        drain_initial(a)
+        drain_initial(b)
+        a.send_text(json.dumps({"type": "acq", "cmd": "single"}))
+        recv_until(a, lambda m: m.get("type") == "capture")
+        recv_until(a, lambda m: m.get("type") == "acq_state" and not m["data"]["armed"] and m["data"]["trig_status"] == "STOP")
+        appmod._fake.throughput = 4e6                                # a read that takes a moment
+        a.send_text(json.dumps({"type": "raw_save", "req": "tab-a-1"}))
+        a.send_text(json.dumps({"type": "scpi", "cmd": "*IDN?"}))     # answered while the read is still running
+        got = []
+        recv_until(a, lambda m: m.get("type") == "scpi_response", collect=got)
+        assert not any(isinstance(m, dict) and m.get("type") == "raw_dump_done" for m in got)
+        done_a = recv_until(a, lambda m: m.get("type") == "raw_dump_done")["data"]
+        done_b = recv_until(b, lambda m: m.get("type") == "raw_dump_done")["data"]
+        assert done_a["req"] == "tab-a-1" and done_b["req"] == "tab-a-1"      # b sees whose it is, and can ignore it
+
+
+def test_save_raw_refusals_echo_the_request_id(client):
+    with client.websocket_connect("/ws") as ws:
+        drain_initial(ws)
+        ws.send_text(json.dumps({"type": "acq", "cmd": "free"}))
+        settle(ws)
+        ws.send_text(json.dumps({"type": "raw_save", "req": 77}))
+        end = recv_until(ws, lambda m: m.get("type") == "raw_dump_end")["data"]
+        assert end == {"ok": False, "req": 77}

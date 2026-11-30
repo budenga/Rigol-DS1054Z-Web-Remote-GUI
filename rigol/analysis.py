@@ -31,6 +31,7 @@ from .waveform import WaveformPreamble
 
 BLOCK = 1 << 20
 MAX_CSV_EXPORT = 2_000_000
+MAX_NPZ_UNPACKED = 500_000_000      # bytes of arrays inside an uploaded .npz (4 channels x 24 M points as float32 = 384 MB)
 NPZ_VERSION = 1
 
 
@@ -445,18 +446,22 @@ def _pre_to_dict(p: WaveformPreamble) -> dict:
             ("fmt", "typ", "points", "count", "xinc", "xorig", "xref", "yinc", "yorig", "yref")}
 
 
-def save_npz(cap: AnalysisCapture, path_or_file, channels: dict | None = None) -> None:
+def save_npz(cap: AnalysisCapture, path_or_file, channels: dict | None = None, pair="auto") -> None:
     """Compressed .npz. Stores the raw bytes + preambles when known (bit-exact reload).
 
     ``channels`` ({ch: (raw uint8 array, WaveformPreamble)}) adds every channel of a RAW
     read as ``raw_ch<n>`` with its preamble in ``meta["channels"]``; ``load_npz`` still
-    opens the file as the V/I pair.
+    opens the file as the V/I pair. ``pair`` (``(v_ch, i_ch)`` or None for "no pair") records whether the
+    V/I channels were really chosen: the RAW viewer only treats them as a pair when the file says so
+    (files without the key are Power analysis files, where they always were).
     """
     meta = {
         "version": NPZ_VERSION, "id": cap.id, "ts": cap.ts, "source": cap.source,
         "v_ch": cap.v_ch, "i_ch": cap.i_ch, "t0": cap.t0, "dt": cap.dt, "n": cap.n,
         "scope_params": cap.scope_params, "meta": cap.meta,
     }
+    if pair != "auto":
+        meta["pair"] = list(pair) if pair else None
     arrays: dict = {}
     if cap.raw_v is not None and cap.raw_i is not None and cap.pre_v and cap.pre_i:
         meta["pre_v"] = _pre_to_dict(cap.pre_v)
@@ -478,7 +483,24 @@ def save_npz(cap: AnalysisCapture, path_or_file, channels: dict | None = None) -
     np.savez_compressed(path_or_file, meta_json=np.array(json.dumps(meta, allow_nan=True)), **arrays)
 
 
+def check_npz_size(path_or_file) -> None:
+    """Refuse an .npz whose arrays would unpack to more than ``MAX_NPZ_UNPACKED`` bytes (a few KB of
+    compressed zeros can claim gigabytes). Reads only the zip directory. Raises ``AnalysisError``."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path_or_file) as zf:
+            total = sum(i.file_size for i in zf.infolist())
+    except Exception as exc:
+        raise AnalysisError(f"Not a valid .npz file: {exc}") from exc
+    if hasattr(path_or_file, "seek"):
+        path_or_file.seek(0)
+    if total > MAX_NPZ_UNPACKED:
+        raise AnalysisError(
+            f"The .npz would unpack to {total / 1e6:,.0f} MB; the limit is {MAX_NPZ_UNPACKED / 1e6:,.0f} MB")
+
+
 def load_npz(path_or_file) -> AnalysisCapture:
+    check_npz_size(path_or_file)
     try:
         z = np.load(path_or_file, allow_pickle=False)
     except Exception as exc:
@@ -516,8 +538,8 @@ def load_npz(path_or_file) -> AnalysisCapture:
             raise AnalysisError(f"The .npz is missing field {exc}") from exc
         except (TypeError, ValueError) as exc:
             raise AnalysisError(f"Malformed data in .npz: {exc}") from exc
-    if cap.n < 2 or not (cap.dt > 0):
-        raise AnalysisError("The .npz has no usable samples (n < 2 or dt <= 0)")
+    if cap.n < 2 or not (cap.dt > 0) or not math.isfinite(cap.dt) or not math.isfinite(cap.t0):
+        raise AnalysisError("The .npz has no usable samples (n < 2, dt <= 0, or a non-finite time base)")
     if cap.v.ndim != 1 or cap.i.ndim != 1:
         raise AnalysisError("The .npz arrays must be one-dimensional")
     if type(cap.v_ch) is not int or type(cap.i_ch) is not int or not (

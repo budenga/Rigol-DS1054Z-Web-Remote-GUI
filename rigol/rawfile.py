@@ -46,9 +46,10 @@ class MultiCapture:
     source: str = "npz"                            # "raw" | "npz" | "csv"
     name: str = ""
     ts: float = 0.0
-    v_ch: int = 1
-    i_ch: int = 2
+    v_ch: int | None = None             # the V / I pair, only when it was chosen (see load()); None = no pair
+    i_ch: int | None = None
     meta: dict = field(default_factory=dict)
+    scope_params: dict = field(default_factory=dict)   # scope measurements saved with the capture
     _volts: dict = field(default_factory=dict, repr=False)
 
     @property
@@ -97,15 +98,11 @@ class MultiCapture:
 # Loading
 # ---------------------------------------------------------------------------
 
-def _pick_pair(chs: list[int], v_ch, i_ch) -> tuple[int, int]:
-    """The (V, I) pair: the saved one when both exist, else CH1/CH4 when present, else the first two."""
-    if v_ch in chs and i_ch in chs and v_ch != i_ch:
-        return int(v_ch), int(i_ch)
-    if 1 in chs and 4 in chs:
-        return 1, 4
-    if len(chs) >= 2:
-        return chs[0], chs[1]
-    return chs[0], chs[0]
+def _valid_pair(chs: list[int], v_ch, i_ch) -> tuple[int | None, int | None]:
+    """The saved V / I pair if both channels exist and differ, else (None, None): a file with several
+    channels is not a power measurement just because it has two of them."""
+    ok = (type(v_ch) is int and type(i_ch) is int and v_ch != i_ch and v_ch in chs and i_ch in chs)
+    return (v_ch, i_ch) if ok else (None, None)
 
 
 def load(data: bytes | str, name: str = "") -> MultiCapture:
@@ -123,61 +120,118 @@ def load(data: bytes | str, name: str = "") -> MultiCapture:
     raise RawFileError("Unsupported file type; use .npz or .csv")
 
 
+def _num(x, what: str) -> float:
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+        raise RawFileError(f"{what} must be a finite number")
+    return float(x)
+
+
+def _preamble(d, ch: int) -> WaveformPreamble:
+    if not isinstance(d, dict):
+        raise RawFileError(f"The preamble of CH{ch} is not an object")
+    try:
+        p = WaveformPreamble(**d)
+    except TypeError as exc:
+        raise RawFileError(f"Malformed preamble for CH{ch}: {exc}") from exc
+    for name in ("xinc", "xorig", "yinc", "yorig"):
+        _num(getattr(p, name), f"{name} of CH{ch}")
+    for name in ("fmt", "typ", "points", "count", "xref", "yref"):
+        _num(getattr(p, name), f"{name} of CH{ch}")
+    return p
+
+
+def _array(z, name: str, kind: str) -> np.ndarray:
+    """A 1-D array of the right kind (``raw``: unsigned bytes, ``float``: floats)."""
+    a = z[name]
+    if not isinstance(a, np.ndarray) or a.ndim != 1:
+        raise RawFileError(f"{name} must be a one-dimensional array")
+    if kind == "raw":
+        if a.dtype != np.uint8:
+            raise RawFileError(f"{name} must hold bytes (uint8), not {a.dtype}")
+        return a
+    if a.dtype.kind != "f":
+        raise RawFileError(f"{name} must hold floats, not {a.dtype}")
+    return a.astype(np.float32, copy=False)
+
+
+def _channel_number(key) -> int:
+    try:
+        ch = int(key)
+    except (TypeError, ValueError):
+        raise RawFileError(f"Bad channel number {key!r} in the .npz") from None
+    if not 1 <= ch <= 4 or str(ch) != str(key):
+        raise RawFileError(f"Channel {key!r} is outside CH1..CH4")
+    return ch
+
+
 def _from_npz(f, name: str) -> MultiCapture:
+    try:
+        an.check_npz_size(f)
+    except an.AnalysisError as exc:
+        raise RawFileError(str(exc)) from None
     try:
         z = np.load(f, allow_pickle=False)
     except Exception as exc:
         raise RawFileError(f"Not a valid .npz file: {exc}") from exc
-    with z:
-        names = set(z.files)
-        if "meta_json" not in names:
-            raise RawFileError("This .npz was not saved by this app (no meta_json)")
-        try:
-            meta = json.loads(str(z["meta_json"]))
-        except (ValueError, TypeError) as exc:
-            raise RawFileError(f"Corrupt metadata in .npz: {exc}") from exc
-        if not isinstance(meta, dict) or meta.get("version") != an.NPZ_VERSION:
-            raise RawFileError(
-                f"Unsupported .npz version {meta.get('version') if isinstance(meta, dict) else '?'}")
-        try:
-            chans: dict[int, Channel] = {}
-            for key, pre in (meta.get("channels") or {}).items():
-                ch = int(key)
-                if f"raw_ch{ch}" in names:
-                    chans[ch] = Channel(raw=np.asarray(z[f"raw_ch{ch}"], dtype=np.uint8),
-                                        pre=WaveformPreamble(**pre))
-                elif f"float_ch{ch}" in names:
-                    chans[ch] = Channel(floats=np.asarray(z[f"float_ch{ch}"], dtype=np.float32))
-            if not chans:                              # older files: only the V/I pair
-                v_ch, i_ch = meta["v_ch"], meta["i_ch"]
-                if {"raw_v", "raw_i"} <= names:
-                    chans[v_ch] = Channel(raw=np.asarray(z["raw_v"], dtype=np.uint8),
-                                          pre=WaveformPreamble(**meta["pre_v"]))
-                    chans[i_ch] = Channel(raw=np.asarray(z["raw_i"], dtype=np.uint8),
-                                          pre=WaveformPreamble(**meta["pre_i"]))
-                elif {"v", "i"} <= names:
-                    chans[v_ch] = Channel(floats=np.asarray(z["v"], dtype=np.float32))
-                    chans[i_ch] = Channel(floats=np.asarray(z["i"], dtype=np.float32))
-                else:
-                    raise RawFileError("The .npz has neither raw_ch<n>, raw_v/raw_i nor v/i arrays")
-            dt, t0 = float(meta["dt"]), float(meta["t0"])
-            ts = float(meta.get("ts") or 0.0)
-            v_ch, i_ch = meta.get("v_ch"), meta.get("i_ch")
-        except KeyError as exc:
-            raise RawFileError(f"The .npz is missing field {exc}") from exc
-        except (TypeError, ValueError) as exc:
-            raise RawFileError(f"Malformed data in .npz: {exc}") from exc
+    try:
+        return _read_npz(z, name)
+    except RawFileError:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError) as exc:
+        raise RawFileError(f"Malformed .npz: {exc!r}") from exc
+    finally:
+        z.close()
+
+
+def _read_npz(z, name: str) -> MultiCapture:
+    names = set(z.files)
+    if "meta_json" not in names:
+        raise RawFileError("This .npz was not saved by this app (no meta_json)")
+    try:
+        meta = json.loads(str(z["meta_json"]))
+    except (ValueError, TypeError) as exc:
+        raise RawFileError(f"Corrupt metadata in .npz: {exc}") from exc
+    if not isinstance(meta, dict) or meta.get("version") != an.NPZ_VERSION:
+        raise RawFileError(
+            f"Unsupported .npz version {meta.get('version') if isinstance(meta, dict) else '?'}")
+    chans: dict[int, Channel] = {}
+    raw_channels = meta.get("channels") or {}
+    if not isinstance(raw_channels, dict):
+        raise RawFileError("meta.channels must be an object")
+    for key, pre in raw_channels.items():
+        ch = _channel_number(key)
+        if f"raw_ch{ch}" in names:
+            chans[ch] = Channel(raw=_array(z, f"raw_ch{ch}", "raw"), pre=_preamble(pre, ch))
+        elif f"float_ch{ch}" in names:
+            chans[ch] = Channel(floats=_array(z, f"float_ch{ch}", "float"))
+    if not chans:                                      # older files: only the V/I pair
+        v_ch, i_ch = _channel_number(meta["v_ch"]), _channel_number(meta["i_ch"])
+        if {"raw_v", "raw_i"} <= names:
+            chans[v_ch] = Channel(raw=_array(z, "raw_v", "raw"), pre=_preamble(meta["pre_v"], v_ch))
+            chans[i_ch] = Channel(raw=_array(z, "raw_i", "raw"), pre=_preamble(meta["pre_i"], i_ch))
+        elif {"v", "i"} <= names:
+            chans[v_ch] = Channel(floats=_array(z, "v", "float"))
+            chans[i_ch] = Channel(floats=_array(z, "i", "float"))
+        else:
+            raise RawFileError("The .npz has neither raw_ch<n>, raw_v/raw_i nor v/i arrays")
+    dt, t0 = _num(meta["dt"], "dt"), _num(meta["t0"], "t0")
+    ts = _num(meta.get("ts") or 0.0, "ts")
     n = min(len(c.raw if c.raw is not None else c.floats) for c in chans.values())
-    if n < 2 or not (dt > 0) or not math.isfinite(t0):
+    if n < 2 or not dt > 0:
         raise RawFileError("The .npz has no usable samples (n < 2 or dt <= 0)")
     chs = sorted(chans)
-    v_ch, i_ch = _pick_pair(chs, v_ch, i_ch)
-    m = dict(meta.get("meta") or {})
+    if "pair" in meta:                                  # written by this version: null = no pair chosen
+        pr = meta["pair"]
+        v_ch, i_ch = _valid_pair(chs, *pr) if isinstance(pr, list) and len(pr) == 2 else (None, None)
+    else:                                               # Power analysis files: the saved V / I pair
+        v_ch, i_ch = _valid_pair(chs, meta.get("v_ch"), meta.get("i_ch"))
+    m = meta.get("meta") if isinstance(meta.get("meta"), dict) else {}
+    m = dict(m)
     m["orig_source"] = meta.get("source")
-    if meta.get("scope_params"):
-        m["scope_params"] = meta["scope_params"]
+    sp = meta.get("scope_params")
     src = "raw" if any(c.raw is not None for c in chans.values()) else "npz"
-    return MultiCapture(chans, n, dt, t0, src, name, ts, v_ch, i_ch, m)
+    return MultiCapture(chans, n, dt, t0, src, name, ts, v_ch, i_ch, m,
+                        dict(sp) if isinstance(sp, dict) else {})
 
 
 def _from_csv(text: str, name: str) -> MultiCapture:
@@ -200,8 +254,7 @@ def _from_csv(text: str, name: str) -> MultiCapture:
     if np.max(np.abs(t - expected)) > 1e-3 * dt + 1e-6 * float(np.max(np.abs(t))):
         raise RawFileError("Time column is not uniformly sampled")
     chans = {ch: Channel(floats=np.asarray(v, dtype=np.float32)) for ch, (_t, v) in parsed.channels.items()}
-    v_ch, i_ch = _pick_pair(sorted(chans), None, None)
-    return MultiCapture(chans, n, dt, float(t[0]), "csv", name, 0.0, v_ch, i_ch, {"file": name})
+    return MultiCapture(chans, n, dt, float(t[0]), "csv", name, 0.0, None, None, {"file": name})
 
 
 # ---------------------------------------------------------------------------
@@ -210,12 +263,16 @@ def _from_csv(text: str, name: str) -> MultiCapture:
 
 def save_npz(mc: MultiCapture, f) -> None:
     """Same layout as Scope -> Save RAW (``raw_ch<n>`` + preambles), so ``analysis.load_npz``
-    opens the V/I pair. Files without raw bytes store ``float_ch<n>`` plus ``v``/``i``."""
+    opens it (as the saved V/I pair, or the first two channels when none was chosen). Files
+    without raw bytes store ``float_ch<n>`` plus ``v``/``i``."""
     chs = mc.ch_list
-    v_ch, i_ch = _pick_pair(chs, mc.v_ch, mc.i_ch)
+    pair = _valid_pair(chs, mc.v_ch, mc.i_ch)
+    pair = pair if pair[0] is not None else None
+    v_ch, i_ch = pair if pair else (chs[0], chs[1] if len(chs) > 1 else chs[0])
     meta: dict = {
         "version": an.NPZ_VERSION, "id": 0, "ts": mc.ts, "source": mc.source, "v_ch": v_ch,
-        "i_ch": i_ch, "t0": mc.t0, "dt": mc.dt, "n": mc.n, "scope_params": {},
+        "i_ch": i_ch, "pair": list(pair) if pair else None, "t0": mc.t0, "dt": mc.dt, "n": mc.n,
+        "scope_params": dict(mc.scope_params),
         "meta": {k: v for k, v in mc.meta.items() if k != "orig_source"}, "channels": {},
     }
     arrays: dict = {}
@@ -234,7 +291,7 @@ def save_npz(mc: MultiCapture, f) -> None:
     else:
         arrays["v"] = mc.volts(v_ch)
         arrays["i"] = mc.volts(i_ch)
-    np.savez_compressed(f, meta_json=np.array(json.dumps(meta, allow_nan=True)), **arrays)
+    np.savez_compressed(f, meta_json=np.array(json.dumps(meta, allow_nan=False)), **arrays)
 
 
 # ---------------------------------------------------------------------------

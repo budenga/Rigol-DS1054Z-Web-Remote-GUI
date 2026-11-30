@@ -541,16 +541,17 @@ class AcquisitionManager:
             await self._error(str(exc))
         await self.publish()
 
-    async def dump_raw(self) -> None:
+    async def dump_raw(self, req=None) -> None:
         """Read the whole RAW memory of every enabled channel of the *stopped* scope.
 
         The memory then holds the acquisition shown in the Scope view. The result is kept in
         ``last_dump`` and fetched over HTTP (``/scope/raw.npz``). Never raises. Every outcome
-        ends with ``raw_dump_done`` (success) or ``raw_dump_end`` (refused / failed / cancelled).
+        ends with ``raw_dump_done`` (success) or ``raw_dump_end`` (refused / failed / cancelled); both
+        echo ``req`` (the id the requesting tab sent) so only that tab downloads the file.
         """
-        res = await self._dump_raw()
+        res = await self._dump_raw(req)
         if res is None:
-            await self.sink.broadcast_json({"type": "raw_dump_end", "data": {"ok": False}})
+            await self.sink.broadcast_json({"type": "raw_dump_end", "data": {"ok": False, "req": req}})
             return
         for w in res.warnings:
             await self._toast(w, "warn")
@@ -559,10 +560,10 @@ class AcquisitionManager:
         await self.sink.broadcast_json({
             "type": "raw_dump_done",
             "data": {"id": self.dump_count, "n": res.n, "channels": res.channels,
-                     "seconds": round(res.seconds, 3), "bytes_per_s": round(res.bytes_per_s)},
+                     "seconds": round(res.seconds, 3), "bytes_per_s": round(res.bytes_per_s), "req": req},
         })
 
-    async def _dump_raw(self) -> RawResult | None:
+    async def _dump_raw(self, req=None) -> RawResult | None:
         if self.busy_raw:
             await self._error("A RAW read is already in progress")
             return None
@@ -586,7 +587,7 @@ class AcquisitionManager:
                 await self.sink.broadcast_json({
                     "type": "raw_dump_progress",
                     "data": {"ch": ch, "channels": channels, "done": done, "total": total,
-                             "eta_s": round(eta, 1)},
+                             "eta_s": round(eta, 1), "req": req},
                 })
 
             return await read_raw(self.scope, channels, None, progress, self._raw_cancel)
