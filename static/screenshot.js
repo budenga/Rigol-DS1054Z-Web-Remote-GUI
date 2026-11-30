@@ -14,7 +14,10 @@ import {
     setScreenshotVisible,
     setScreenshotOpacity,
     getChannelData,
+    getChannelStates,
 } from './renderer.js';
+import { composeCanvasPng } from './canvas_export.js';
+import { getMeasurementTable } from './measurements.js';
 import { formatSI } from './controls.js';
 import { on } from './bus.js';
 import { toast } from './toast.js';
@@ -157,11 +160,18 @@ export function handleScreenshotData(b64data) {
 
 // --- Save Canvas as PNG ---
 
-function _saveCanvas() {
+async function _saveCanvas() {
     const canvas = document.getElementById('scope-canvas');
-    canvas.toBlob((blob) => {
-        if (blob) _downloadBlob(blob, _canvasFilename());
-    }, 'image/png');
+    let blob = null;
+    try {
+        blob = await composeCanvasPng(canvas, getMeasurementTable(), getChannelStates());
+    } catch (e) {
+        console.error('[Save Canvas]', e);
+    }
+    if (!blob) {                                   // never lose the plot because the table failed
+        blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+    }
+    if (blob) _downloadBlob(blob, _canvasFilename());
 }
 
 // --- Save Data as CSV ---
