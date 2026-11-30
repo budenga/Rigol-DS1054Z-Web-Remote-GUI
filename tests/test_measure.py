@@ -310,4 +310,4 @@ def test_a_noisy_window_with_100k_edges_is_measured_quickly():
     t = time.perf_counter()
     r = measure(v, 1e-6, 0.0, ["PEDGes", "PWIDth", "RTIMe", "PERiod"])
     assert r["PEDGes"] > 10_000
-    assert time.perf_counter() - t < 2.0
+    assert time.perf_counter() - t < 3.0                 # ~0.25 s locally; slack for shared CI runners

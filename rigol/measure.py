@@ -261,6 +261,26 @@ class _Signal:
         tl = np.where(is_rise, interp(lo, A, first, ~jump | is_rise), interp(lo, last, B, ~jump | ~is_rise))
         tu = np.where(is_rise, interp(up, last, B, ~jump | is_rise), interp(up, A, first, ~jump | ~is_rise))
         tm = np.where(jump, interp(mid, A, B, jump), np.nan)
+        # middle crossing of the edges with in-between samples: the first segment A..B-1 that crosses `mid`,
+        # all edges at once (the in-between samples lie strictly between the outer thresholds, so there are few)
+        G = np.flatnonzero(~jump)
+        if G.size:
+            lens = (B - A)[G]
+            eid = np.repeat(G, lens)
+            start = np.repeat(np.cumsum(lens) - lens, lens)
+            j = A[eid] + (np.arange(int(lens.sum())) - start)
+            x0, x1 = v[j], v[j + 1]
+            with np.errstate(invalid="ignore"):
+                ok = np.isfinite(x0) & np.isfinite(x1)
+                rise = is_rise[eid]
+                hit = ok & np.where(rise, (x0 <= mid) & (x1 >= mid) & (x1 > x0),
+                                    (x0 >= mid) & (x1 <= mid) & (x1 < x0))
+            hits = np.flatnonzero(hit)
+            if hits.size:
+                edges_hit, first = np.unique(eid[hits], return_index=True)
+                sel = hits[first]
+                frac = (mid - x0[sel]) / (x1[sel] - x0[sel])
+                tm[edges_hit] = self.t0 + (j[sel] + frac) * self.dt
         times = np.column_stack((tl, tm, tu))
         for k in np.flatnonzero(np.isnan(times).any(axis=1)):
             a, b, rise = int(A[k]), int(B[k]), bool(is_rise[k])
