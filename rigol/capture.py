@@ -23,7 +23,14 @@ class ScreenCapture:
     mdep: str = ""
     tdiv: float = 0.0
     toff: float = 0.0
+    # Scope-measured values (``ITEM,SRC[,SRC2]`` -> value). They are read *after* the capture
+    # was broadcast (the image comes first), so this dict fills up later; ``params_pending``
+    # says that a ``capture_params`` message will follow.
     scope_params: dict[str, float | None] = field(default_factory=dict)
+    # Values computed by the app from ``data`` (rigol/measure.py); available immediately.
+    app_params: dict[str, float | None] = field(default_factory=dict)
+    params_pending: bool = False
+    params_total: int = 0
 
     def to_json(self) -> dict:
         return {
@@ -37,4 +44,7 @@ class ScreenCapture:
             "tdiv": self.tdiv,
             "toff": self.toff,
             "scope_params": dict(self.scope_params),
+            "app_params": dict(self.app_params),
+            "params_pending": self.params_pending,
+            "params_total": self.params_total,
         }

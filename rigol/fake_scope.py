@@ -160,6 +160,7 @@ class FakeScope:
         throughput: float | None = None,
         trailing: str = "nl",
         seed: int = 1,
+        meas_delay_s: float = 0.0,
     ):
         self.host = host
         self.port = port
@@ -167,6 +168,7 @@ class FakeScope:
         self.prefill_s = prefill_s            # RUN phase after :SING; None = half the screen time
         self.throughput = throughput          # bytes/s for binary blocks, None = unlimited
         self.trailing = trailing              # "nl" | "nlnlz" | "random"
+        self.meas_delay_s = meas_delay_s      # answer time of every :MEAS:ITEM? (real scope: ~0.41 s)
         self._rng = random.Random(seed)
         self._seed_counter = seed * 1000
         self._server: asyncio.AbstractServer | None = None
@@ -309,6 +311,8 @@ class FakeScope:
                 text = line.decode(errors="replace").strip()
                 if text:
                     self.commands.append(text)
+                    if self.meas_delay_s and text.upper().startswith(":MEAS") and "?" in text:
+                        await asyncio.sleep(self.meas_delay_s)
                     try:
                         reply = self.handle(text)
                     except Exception as exc:  # pragma: no cover - defensive

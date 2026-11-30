@@ -17,6 +17,7 @@ def client(monkeypatch):
     monkeypatch.setattr(appmod, "FAKE_PORT", 0)
     monkeypatch.setattr(appmod, "FAKE_WAIT", (0.05, 0.1))
     monkeypatch.setattr(appmod, "FAKE_THROUGHPUT", None)
+    monkeypatch.setattr(appmod, "FAKE_MEAS_DELAY", 0.0)
     with TestClient(appmod.app) as c:
         yield c
 
@@ -61,14 +62,21 @@ def test_single_capture_over_websocket_two_tabs_see_the_same(client):
         mb = recv_until(b, lambda m: m.get("type") == "capture", collect=got_b)
         assert ma["data"]["id"] == mb["data"]["id"] == 1
         assert ma["data"]["coherent"] and ma["data"]["channels"] == [1, 4]
-        assert list(ma["data"]["scope_params"]) == ["VAVG,CHAN1"]       # invalid spec dropped
+        assert ma["data"]["params_total"] == 1 and ma["data"]["params_pending"]   # invalid spec dropped
+        cp = recv_until(a, lambda m: m.get("type") == "capture_params", collect=got_a)
+        assert cp["data"]["id"] == 1 and list(cp["data"]["scope_params"]) == ["VAVG,CHAN1"]
         frames = [x for x in got_a if isinstance(x, bytes)]
         assert len(frames) == 2
         magic, ch, cid = struct.unpack_from("<BBI", frames[0])
         assert (magic, ch, cid) == (0x43, 1, 1) and len(frames[0]) == 6 + 44 + 1200
         # analysis follows the capture
-        meta = recv_until(a, lambda m: m.get("type") == "analysis_meta")
+        meta = next(m for m in got_a if isinstance(m, dict) and m.get("type") == "analysis_meta")
         assert meta["data"]["source"] == "screen" and meta["data"]["n"] == 1200
+        # the analysis capture follows the late scope values (Power analysis parameter table)
+        assert list(appmod._analysis.current.scope_params) == ["VAVG,CHAN1"]
+        # ... and shows the image before the scope values arrive (image first)
+        types = [m["type"] for m in got_a if isinstance(m, dict)]
+        assert types.index("analysis_meta") < types.index("capture_params")
 
 
 def test_analysis_window_and_view_and_export(client):

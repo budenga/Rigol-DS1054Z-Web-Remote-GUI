@@ -25,6 +25,7 @@ import time
 from typing import Any, Awaitable, Callable, Protocol
 
 from .capture import ScreenCapture
+from .measure import compute_app_params, valid_app_spec  # noqa: F401  (valid_app_spec re-exported)
 from .raw_reader import RawCancelled, RawReadError, RawResult, read_raw
 from .scope import CHANNELS, DS1054Z, scpi_is_query
 from .transport import TransportError
@@ -77,10 +78,12 @@ class AcquisitionManager:
         sink: Sink,
         params_provider: Callable[[], list[str]] = lambda: [],
         raw_channels_provider: Callable[[], list[int]] = lambda: [1, 4],
+        app_params_provider: Callable[[], list[str]] = lambda: [],
     ):
         self.scope = scope
         self.sink = sink
-        self.params_provider = params_provider
+        self.params_provider = params_provider            # specs the scope must measure (:MEAS:ITEM?)
+        self.app_params_provider = app_params_provider    # specs the app computes (rigol/measure.py)
         self.raw_channels_provider = raw_channels_provider
 
         self.mode = "single"
@@ -97,6 +100,8 @@ class AcquisitionManager:
         self.raw_mdep = 600_000
 
         self.capture_listeners: list[Callable[[ScreenCapture], Awaitable[None]]] = []
+        # called when the scope-measured values of a capture have been read (or the read stopped)
+        self.params_listeners: list[Callable[[ScreenCapture], Awaitable[None]]] = []
         self.raw_listeners: list[Callable[[RawResult, ScreenCapture], Awaitable[None]]] = []
         # called with the screen capture when the RAW part of a RAW capture could not be done
         self.raw_failed_listeners: list[Callable[[ScreenCapture], Awaitable[None]]] = []
@@ -411,6 +416,13 @@ class AcquisitionManager:
 
     async def snapshot(self, coherent: bool, mode: str | None = None,
                        last: bool = False) -> ScreenCapture:
+        """Read the screen, broadcast it, *then* read the scope measurements.
+
+        The image (frames + ``capture``) goes out as soon as the waveforms are read; the
+        values that need ``:MEAS:ITEM?`` (~0.4 s each) follow in ``capture_params``. The
+        scope stays stopped meanwhile, and a Repeat re-arm waits for them, so they belong to
+        the same acquisition as the image.
+        """
         scope = self.scope
         channels = scope.enabled_channels()
         if not channels:
@@ -418,20 +430,20 @@ class AcquisitionManager:
         data = {}
         for ch in channels:
             data[ch] = await scope.get_waveform(ch)
-        params: dict[str, float | None] = {}
-        for spec in self.params_provider():
-            if valid_param_spec(spec):
-                params[spec] = await scope.get_measurement_spec(spec)
         srate = await scope.get_sample_rate()
         mdep = await scope.get_memory_depth()
         tdiv = await scope.get_timebase_scale()
         toff = await scope.get_timebase_offset()
+        scope_specs = [s for s in dict.fromkeys(self.params_provider()) if valid_param_spec(s)]
         self.capture_count += 1
         cap = ScreenCapture(
             id=self.capture_count, ts=time.time(), mode=mode or self.mode,
             coherent=coherent, channels=channels, data=data, srate=srate,
-            mdep=mdep, tdiv=tdiv, toff=toff, scope_params=params,
+            mdep=mdep, tdiv=tdiv, toff=toff,
+            params_pending=bool(scope_specs), params_total=len(scope_specs),
         )
+        cap.app_params = await asyncio.to_thread(
+            compute_app_params, cap, list(self.app_params_provider()))
         self.last_capture = cap
         self.last_ts = cap.ts
         if last:
@@ -448,7 +460,39 @@ class AcquisitionManager:
             except Exception:
                 log.exception("capture listener failed")
         await self.publish()
+        if scope_specs:
+            await self._read_scope_params(cap, scope_specs)
         return cap
+
+    async def _read_scope_params(self, cap: ScreenCapture, specs: list[str]) -> None:
+        """Query the scope for ``specs``; always ends with a ``capture_params`` message.
+
+        Cancelling (or a link error) mid-way still sends what was read, with
+        ``partial: true``, so the UI never keeps waiting for values that will not come.
+        """
+        t0 = time.monotonic()
+        total = len(specs)
+        complete = False
+        try:
+            for n, spec in enumerate(specs, 1):
+                cap.scope_params[spec] = await self.scope.get_measurement_spec(spec)
+                eta = (time.monotonic() - t0) / n * (total - n)
+                await self.sink.broadcast_json({
+                    "type": "capture_params_progress",
+                    "data": {"id": cap.id, "done": n, "total": total, "eta_s": round(eta, 1)},
+                })
+            complete = True
+        finally:
+            cap.params_pending = False
+            msg: dict = {"id": cap.id, "scope_params": dict(cap.scope_params)}
+            if not complete:
+                msg["partial"] = True
+            await self.sink.broadcast_json({"type": "capture_params", "data": msg})
+            for fn in list(self.params_listeners):
+                try:
+                    await fn(cap)
+                except Exception:
+                    log.exception("params listener failed")
 
     # ------------------------------------------------------------------- RAW
 

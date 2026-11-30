@@ -36,6 +36,7 @@ LOG_DIR = None            # run.py --log-dir (default: logsetup.default_log_dir(
 FAKE_PORT = 5556          # 0 = ephemeral (tests)
 FAKE_WAIT = (0.3, 1.5)
 FAKE_THROUGHPUT = 3e6     # bytes/s, so RAW progress is visible with the fake
+FAKE_MEAS_DELAY = 0.4     # s per :MEAS:ITEM?, like the real scope, so the "pending" UI is visible
 
 STATIC_DIR = Path(__file__).parent.parent / "static"
 MAX_IMPORT_BYTES = 600 * 1024 * 1024
@@ -63,7 +64,8 @@ async def lifespan(app: FastAPI):
     host, port = SCOPE_HOST, SCOPE_PORT
     if USE_FAKE:
         from rigol.fake_scope import FakeScope
-        _fake = FakeScope(port=FAKE_PORT, throughput=FAKE_THROUGHPUT, wait_range=FAKE_WAIT)
+        _fake = FakeScope(port=FAKE_PORT, throughput=FAKE_THROUGHPUT, wait_range=FAKE_WAIT,
+                           meas_delay_s=FAKE_MEAS_DELAY)
         await _fake.start()
         host, port = "127.0.0.1", _fake.port
         log.warning("Using the FAKE scope on %s:%d - no hardware is touched", host, port)
@@ -82,6 +84,7 @@ async def lifespan(app: FastAPI):
     _analysis = AnalysisService(_hub, raw_pending=lambda: _manager.then_raw)
     _manager.raw_channels_provider = lambda: [_analysis.v_ch, _analysis.i_ch]
     _manager.capture_listeners.append(_analysis.on_screen_capture)
+    _manager.params_listeners.append(_analysis.on_capture_params)
     _manager.raw_listeners.append(_analysis.on_raw)
     _manager.raw_failed_listeners.append(_analysis.on_raw_failed)
     await _manager.start()
