@@ -133,3 +133,46 @@ def test_text_output_never_stacks_prefixes_and_uses_amps_for_the_current_channel
     assert " A" in ch4 and " V" not in ch4
     ch1 = next(line for line in out.splitlines() if line.startswith("CH1"))
     assert " V" in ch1
+
+
+def test_a_refused_or_failed_export_never_truncates_an_existing_file(npz, tmp_path, monkeypatch, capsys):
+    out = tmp_path / "precious.csv"
+    out.write_text("keep me\n")
+    monkeypatch.setattr(rf.an, "MAX_CSV_EXPORT", 1000)
+    assert tool.main(["export", npz, "--out", str(out)]) == 2
+    assert out.read_text() == "keep me\n"
+    assert not [p for p in tmp_path.iterdir() if p.suffix == ".tmp"]           # no temp file left behind
+    monkeypatch.undo()
+    assert tool.main(["export", npz, "--out", str(out), "--max-points", "100"]) == 0
+    assert out.read_text().startswith("t_s,")                                   # replaced only on success
+    assert not [p for p in tmp_path.iterdir() if p.suffix == ".tmp"]
+    capsys.readouterr()
+
+
+def test_export_refuses_to_overwrite_its_own_input(npz, capsys):
+    assert tool.main(["export", npz, "--out", npz]) == 2
+    assert "input file" in capsys.readouterr().err
+    assert rf.load(Path(npz).read_bytes(), "cap.npz").n == N                    # still a valid file
+
+
+@pytest.mark.parametrize("bad", ["1.2.3", ".", "1e", "--", "1..2", "5xs"])
+def test_unreadable_times_are_one_line_errors(bad, npz, capsys):
+    assert tool.main(["stats", npz, f"--t0={bad}"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: ") and err.count("\n") == 1 and "Traceback" not in err
+
+
+def test_info_and_stats_for_a_file_without_a_pair(tmp_path, capsys):
+    mc = make()
+    mc.v_ch = mc.i_ch = None
+    p = tmp_path / "nopair.npz"
+    p.write_bytes(to_bytes(mc))
+    assert tool.main(["info", str(p)]) == 0
+    assert "none chosen" in capsys.readouterr().out
+    assert tool.main(["stats", str(p)]) == 0
+    out = capsys.readouterr().out
+    assert "P = v*i" not in out
+    ch4 = next(line for line in out.splitlines() if line.startswith("CH4"))
+    assert " V" in ch4 and " A" not in ch4                                          # no pair: every channel in volts
+    assert tool.main(["stats", str(p), "--vi", "1,4"]) == 0
+    assert "P = v*i" in capsys.readouterr().out

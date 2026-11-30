@@ -31,6 +31,10 @@ class ScreenCapture:
     app_params: dict[str, float | None] = field(default_factory=dict)
     params_pending: bool = False
     params_total: int = 0
+    # samples the ADC clipped (raw 0 / 255) per channel: the app measurements ignore them
+    clipped: dict[int, int] = field(default_factory=dict)
+    # V/div, probe and coupling of each channel at the time of the capture (the Save Canvas header)
+    settings: dict[int, dict] = field(default_factory=dict)
 
     def to_json(self) -> dict:
         return {
@@ -47,4 +51,6 @@ class ScreenCapture:
             "app_params": dict(self.app_params),
             "params_pending": self.params_pending,
             "params_total": self.params_total,
+            "clipped": {str(ch): n for ch, n in self.clipped.items()},
+            "settings": {str(ch): dict(d) for ch, d in self.settings.items()},
         }

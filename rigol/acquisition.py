@@ -441,6 +441,9 @@ class AcquisitionManager:
             coherent=coherent, channels=channels, data=data, srate=srate,
             mdep=mdep, tdiv=tdiv, toff=toff,
             params_pending=bool(scope_specs), params_total=len(scope_specs),
+            clipped={ch: payload.count(0) + payload.count(255) for ch, (payload, _p) in data.items()},
+            settings={ch: {"scale": scope.state.channels[ch].scale, "probe": scope.state.channels[ch].probe,
+                           "coupling": scope.state.channels[ch].coupling} for ch in channels},
         )
         cap.app_params = await self._app_params_for(cap)
         self.last_capture = cap
@@ -502,6 +505,11 @@ class AcquisitionManager:
                     "data": {"id": cap.id, "done": n, "total": total, "eta_s": round(eta, 1)},
                 })
             complete = True
+        except TransportError as exc:
+            # The image is already on screen: a link problem now only costs the remaining measurements.
+            # The capture stays, Repeat goes on (the next arm reports it if the link is really gone).
+            log.warning("scope measurements incomplete: %s", exc)
+            await self._toast("Scope measurements incomplete (the link to the scope failed)", "warn")
         finally:
             cap.params_pending = False
             for fn in list(self.params_listeners):      # server state first, then the clients

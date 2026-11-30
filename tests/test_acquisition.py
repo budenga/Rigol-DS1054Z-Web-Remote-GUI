@@ -524,3 +524,63 @@ def test_a_failing_app_measurement_does_not_cost_the_image(monkeypatch):
             assert sink.of_type("capture")[0]["data"]["app_params"] == {}
             assert not sink.of_type("error")
     run(go())
+
+
+def test_clipped_samples_are_counted_per_channel_with_the_capture():
+    async def go():
+        async with scope_stack() as (fake, scope):
+            await scope.set_channel_display(2, True)
+            await scope.set_channel_scale(2, 0.05)            # the 3 V sine is far off the 0.4 V screen
+            sink = Sink()
+            m = AcquisitionManager(scope, sink)
+            await m.command("single")
+            await wait_for(lambda: not m.armed)
+            cap = sink.of_type("capture")[0]["data"]
+            assert cap["clipped"]["2"] > 100 and cap["clipped"]["1"] == 0 and cap["clipped"]["4"] == 0
+            raw = np.frombuffer(frames(sink)[cap["id"]][2], np.uint8)
+            assert cap["clipped"]["2"] == int(np.count_nonzero((raw == 0) | (raw == 255)))
+    run(go())
+
+
+def test_a_link_error_while_reading_scope_measurements_keeps_the_capture_and_repeat_going(monkeypatch):
+    monkeypatch.setattr(acq, "MIN_REARM_S", 0.0)
+    from rigol.transport import TransportError
+
+    async def go():
+        async with scope_stack(wait_range=(0.0, 0.0)) as (fake, scope):
+            sink = Sink()
+            m = AcquisitionManager(scope, sink, lambda: ["VAVG,CHAN1", "VMAX,CHAN1", "VMIN,CHAN1"])
+            real = scope.get_measurement_spec
+            calls = {"n": 0}
+
+            async def flaky(spec):
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise TransportError("link dropped")
+                return await real(spec)
+
+            scope.get_measurement_spec = flaky
+            await m.command("repeat")
+            await wait_for(lambda: m.capture_count >= 3, timeout=20)
+            await m.command("cancel")
+            cps = sink.of_type("capture_params")
+            assert cps[0]["data"]["partial"] is True and list(cps[0]["data"]["scope_params"]) == ["VAVG,CHAN1"]
+            assert "partial" not in cps[1]["data"]                         # the next capture measured fully
+            assert any("incomplete" in t["msg"] for t in sink.of_type("toast"))
+            assert not [e for e in sink.json if e.get("type") == "error"]  # no "Capture failed"
+            assert m.last_capture.id >= 3
+    run(go())
+
+
+def test_the_capture_carries_the_channel_settings_it_was_taken_with():
+    async def go():
+        async with scope_stack() as (fake, scope):
+            sink = Sink()
+            m = AcquisitionManager(scope, sink)
+            await m.command("single")
+            await wait_for(lambda: not m.armed)
+            cap = sink.of_type("capture")[0]["data"]
+            assert cap["settings"]["1"] == {"scale": 1.0, "probe": 1.0, "coupling": "DC"}
+            await scope.set_channel_scale(1, 5.0)                 # changed afterwards: the old capture keeps its own
+            assert m.last_capture.settings[1]["scale"] == 1.0
+    run(go())

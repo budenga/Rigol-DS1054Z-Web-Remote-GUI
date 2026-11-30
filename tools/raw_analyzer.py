@@ -17,8 +17,10 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -39,7 +41,10 @@ def parse_time(text: str) -> float:
     m = re.fullmatch(r"\s*([-+]?[0-9.]+(?:[eE][-+]?\d+)?)\s*(s|ms|us|µs|ns)?\s*", text)
     if not m:
         raise CliError(f"Cannot read the time {text!r} (use seconds, or e.g. 250ms, 1.5us)")
-    return float(m.group(1)) * _UNITS[m.group(2) or "s"]
+    try:
+        return float(m.group(1)) * _UNITS[m.group(2) or "s"]
+    except ValueError:
+        raise CliError(f"Cannot read the time {text!r} (use seconds, or e.g. 250ms, 1.5us)") from None
 
 
 def _channels(arg: str | None, mc: rf.MultiCapture) -> list[int]:
@@ -91,7 +96,7 @@ def cmd_info(args) -> int:
     print(f"dt:        {_fmt(mc.dt, 's')} ({_fmt(1 / mc.dt, 'Sa/s')})")
     print(f"t0:        {mc.t0!r} s")
     print(f"span:      {_fmt(mc.t_end - mc.t_start, 's')}  ({mc.t_start:.9g} .. {mc.t_end:.9g} s)")
-    print(f"V / I:     CH{mc.v_ch} / CH{mc.i_ch}")
+    print("V / I:     " + (f"CH{mc.v_ch} / CH{mc.i_ch}" if mc.v_ch is not None else "none chosen"))
     for c in mc.ch_list:
         ch = mc.channels[c]
         if ch.pre is not None:
@@ -116,7 +121,7 @@ def cmd_stats(args) -> int:
                 assert len(pair) == 2
             except (ValueError, AssertionError):
                 raise CliError("--vi must look like 1,4 (voltage channel, current channel)") from None
-        elif mc.v_ch != mc.i_ch:
+        elif mc.v_ch is not None and mc.i_ch is not None:
             pair = (mc.v_ch, mc.i_ch)
         if pair:
             try:
@@ -162,15 +167,27 @@ def cmd_export(args) -> int:
         if args.max_points < 1:
             raise CliError("--max-points must be at least 1")
         step = max(1, math.ceil(n / args.max_points))
-    pair = (mc.v_ch, mc.i_ch) if mc.v_ch != mc.i_ch and mc.v_ch in chans and mc.i_ch in chans else None
+    pair = (mc.v_ch, mc.i_ch) if mc.v_ch is not None and mc.i_ch is not None \
+        and mc.v_ch in chans and mc.i_ch in chans else None
+    out = Path(args.out)
     try:
+        if out.exists() and out.resolve() == Path(args.file).resolve():
+            raise CliError("--out is the input file; choose another name")
+        # Everything is checked and written to a temporary file next to the target first, so a refused or
+        # failed export never truncates a file that is already there.
         rows = 0
-        with open(args.out, "w", newline="") as f:
-            for chunk in rf.export_csv_iter(mc, t0, t1, chans, pair, step=step, force=args.force):
-                f.write(chunk)
-                rows += chunk.count("\n")
+        tmp = tempfile.NamedTemporaryFile("w", newline="", dir=out.resolve().parent, prefix=out.name + ".",
+                                          suffix=".tmp", delete=False)
+        try:
+            with tmp:
+                for chunk in rf.export_csv_iter(mc, t0, t1, chans, pair, step=step, force=args.force):
+                    tmp.write(chunk)
+                    rows += chunk.count("\n")
+            os.replace(tmp.name, out)
+        except BaseException:
+            Path(tmp.name).unlink(missing_ok=True)
+            raise
     except an.AnalysisError as exc:
-        Path(args.out).unlink(missing_ok=True)
         raise CliError(str(exc)) from None
     except OSError as exc:
         raise CliError(f"Cannot write {args.out}: {exc.strerror or exc}") from None
