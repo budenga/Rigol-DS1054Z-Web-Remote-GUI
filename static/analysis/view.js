@@ -12,7 +12,7 @@ import { on, loadPref, savePref } from '../bus.js';
 import { toast } from '../toast.js';
 import { themeColors } from '../theme.js';
 import { setCaptureSource } from '../acquisition.js';
-import { registerParamSource, syncParams } from '../paramsync.js';
+import { registerParamSource, syncParams, scopeCost, costText } from '../paramsync.js';
 import { openPopover, closePopover } from '../popover.js';
 import { Plot } from './plot.js';
 import { initParams, getScopeSpecs } from './params.js';
@@ -69,7 +69,8 @@ export function initAnalysisView() {
         chanBtn: $('an-chan-btn'), chanPop: $('an-chan-pop'), vch: $('an-vch'), ich: $('an-ich'),
         incoherent: $('an-incoherent'), info: $('an-info'), resultsBody: $('an-results-body'),
         resultsMeta: $('an-results-meta'), resultsNote: $('an-results-note'),
-        file: $('an-file'), csvPop: $('an-csv-pop'),
+        file: $('an-file'), csvPop: $('an-csv-pop'), cost: $('an-cost'),
+        measBox: $('an-meas-progress'), measText: $('an-meas-progress-text'), measBar: $('an-meas-progress-bar'),
     };
     colors = themeColors();
     source = loadPref('ds1054z.anSource', 'screen') === 'raw' ? 'raw' : 'screen';
@@ -105,6 +106,11 @@ export function initAnalysisView() {
     on('acq_state', _onAcq);
     on('raw_progress', _onProgress);
     on('raw_done', _onRawDone);
+    on('capture', _onCaptureMsg);
+    on('capture_params_progress', _onMeasProgress);
+    on('capture_params', _onCaptureParams);
+    on('paramcost', _renderCost);
+    _renderCost();
     document.addEventListener('themechange', () => { colors = themeColors(); plot.draw(); });
 
     if (new URLSearchParams(location.search).get('dev') === '1') {
@@ -117,6 +123,46 @@ export function onViewActive() {
     setCaptureSource(source);
     plot?._resize();
     if (meta) { requestViewDebounced(); }
+}
+
+// --- scope measurements arriving after the image ---
+
+let measPending = null;          // {id, done, total, eta}
+
+function _renderMeasBar() {
+    const show = !!(measPending && getScopeSpecs().length && measPending.total > 0);
+    els.measBox.hidden = !show;
+    if (!show) return;
+    const eta = measPending.done > 0 ? ` · ~${Math.max(0, Math.ceil(measPending.eta))} s` : '';
+    els.measText.textContent = `Scope measurements ${measPending.done}/${measPending.total}${eta}`;
+    els.measBar.style.transform = `scaleX(${measPending.done / measPending.total})`;
+}
+
+function _onCaptureMsg(c) {
+    measPending = c.params_pending ? { id: c.id, done: 0, total: c.params_total, eta: 0 } : null;
+    _renderMeasBar();
+}
+
+function _onMeasProgress(d) {
+    if (!measPending || measPending.id !== d.id) return;
+    Object.assign(measPending, { done: d.done, total: d.total, eta: d.eta_s });
+    _renderMeasBar();
+}
+
+/** The scope values of a screen capture arrive after its image: fill the table in (stale ids ignored). */
+function _onCaptureParams(d) {
+    if (measPending && measPending.id === d.id) measPending = null;
+    _renderMeasBar();
+    if (meta && meta.id === d.id && meta.source === 'screen') {
+        scopeParams = d.scope_params || {};
+        _renderResults();
+    }
+}
+
+function _renderCost(c = scopeCost()) {
+    if (!els.cost) return;
+    els.cost.textContent = costText(c);
+    els.cost.classList.toggle('warn', c.warn);
 }
 
 // --- server messages ---

@@ -118,7 +118,14 @@
 
         <!-- Measurements -->
         <div class="panel-section">
-            <div class="panel-section-title">Measurements</div>
+            <div class="panel-section-title meas-title">
+                <span>Measurements</span>
+                <button class="btn" id="meas-choose" aria-haspopup="dialog" title="Choose which of the 37 measurements to show, and whether the app or the scope measures them">Choose…</button>
+            </div>
+            <div class="meas-progress" id="meas-progress" hidden role="status">
+                <span class="mono" id="meas-progress-text"></span>
+                <span class="bar"><i id="meas-progress-bar"></i></span>
+            </div>
             <div id="meas-container">
                 <table class="meas-table" id="meas-table">
                     <thead>
@@ -780,12 +787,17 @@
         <div class="an-bottom">
             <section class="card" id="an-results" aria-label="Results">
                 <div class="card-title"><span>Results</span><span class="meta" id="an-results-meta"></span></div>
+                <div class="meas-progress" id="an-meas-progress" hidden role="status">
+                    <span class="mono" id="an-meas-progress-text"></span>
+                    <span class="bar"><i id="an-meas-progress-bar"></i></span>
+                </div>
                 <table class="results-table"><tbody id="an-results-body"></tbody></table>
                 <div class="note-dim" id="an-results-note"></div>
             </section>
             <section class="card" id="an-params" aria-label="Parameters">
                 <div class="card-title"><span>Parameters</span><button class="btn" id="an-add-btn" aria-haspopup="dialog">Add parameter</button></div>
                 <ul class="param-list" id="an-param-list"></ul>
+                <div class="note-dim" id="an-cost" title="Union of the Scope view and the Power analysis view: a spec chosen in both is read once."></div>
                 <div class="note-dim">Image: parameters drawn on the plot and in the PNG. * = scope measurement over the whole screen.</div>
             </section>
         </div>
@@ -801,6 +813,7 @@
         <select class="select" id="an-ich"><option value="1">CH1</option><option value="2">CH2</option><option value="3">CH3</option><option value="4" selected>CH4</option></select></div>
     <div class="actions"><button class="btn primary" id="an-chan-apply">Apply</button></div>
 </div>
+<div class="popover meas-pop" id="meas-pop" role="dialog" aria-label="Choose measurements"></div>
 <div class="popover" id="an-add-pop" role="dialog" aria-label="Add parameter"></div>
 <div class="popover" id="an-csv-pop" role="dialog" aria-label="Choose channels of the file">
     <h3>Which channels?</h3>

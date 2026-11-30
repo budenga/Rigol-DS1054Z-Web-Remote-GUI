@@ -464,6 +464,19 @@ class AcquisitionManager:
             await self._read_scope_params(cap, scope_specs)
         return cap
 
+    async def refresh_app_params(self) -> None:
+        """The app-side selection changed: recompute it for the capture on screen (no scope
+        traffic) and tell the clients, so a newly ticked measurement shows at once."""
+        cap = self.last_capture
+        if cap is None:
+            return
+        new = await asyncio.to_thread(compute_app_params, cap, list(self.app_params_provider()))
+        if new == cap.app_params or self.last_capture is not cap:
+            return
+        cap.app_params = new
+        await self.sink.broadcast_json(
+            {"type": "capture_app_params", "data": {"id": cap.id, "app_params": new}})
+
     async def _read_scope_params(self, cap: ScreenCapture, specs: list[str]) -> None:
         """Query the scope for ``specs``; always ends with a ``capture_params`` message.
 

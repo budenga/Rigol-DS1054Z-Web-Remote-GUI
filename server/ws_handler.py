@@ -121,6 +121,7 @@ async def _dispatch(session, manager, analysis, msg: dict) -> None:
         items = msg.get("items")
         if isinstance(items, list):
             session.app_params = [p for p in items[:MAX_APP_PARAMS] if valid_app_spec(p)]
+            await manager.refresh_app_params()
     elif t == "raw_config":
         n = _num(msg.get("mdep"))
         if n is not None:

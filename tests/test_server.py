@@ -237,3 +237,21 @@ def test_app_params_message_is_validated_and_unioned_across_tabs(client):
         assert sorted(cap["app_params"]) == ["VMAX,CHAN4", "VPP,CHAN1"]
         assert cap["params_pending"] is False
         assert cap["app_params"]["VMAX,CHAN4"] > 1
+
+
+def test_changing_the_app_selection_recomputes_the_capture_on_screen(client):
+    with client.websocket_connect("/ws") as ws:
+        drain_initial(ws)
+        ws.send_text(json.dumps({"type": "app_params", "items": ["VPP,CHAN1"]}))
+        ws.send_text(json.dumps({"type": "acq", "cmd": "single"}))
+        cap = recv_until(ws, lambda m: m.get("type") == "capture")["data"]
+        # a new item is ticked after the capture: its value arrives without a new capture or scope query
+        ws.send_text(json.dumps({"type": "app_params", "items": ["VPP,CHAN1", "VMAX,CHAN1", "bad"]}))
+        upd = recv_until(ws, lambda m: m.get("type") == "capture_app_params")["data"]
+        assert upd["id"] == cap["id"] and list(upd["app_params"]) == ["VPP,CHAN1", "VMAX,CHAN1"]
+        assert upd["app_params"]["VPP,CHAN1"] == cap["app_params"]["VPP,CHAN1"]
+        ws.send_text(json.dumps({"type": "app_params", "items": []}))                 # master switch off
+        assert recv_until(ws, lambda m: m.get("type") == "capture_app_params")["data"]["app_params"] == {}
+        ws.send_text(json.dumps({"type": "app_params", "items": []}))                 # nothing changed: silent
+        settle(ws)
+        assert not [c for c in appmod._fake.commands if c.upper().startswith(":MEAS")]

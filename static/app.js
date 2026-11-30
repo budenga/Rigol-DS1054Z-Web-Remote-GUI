@@ -70,7 +70,7 @@ function _handleJSON(raw) {
             break;
         case 'capture':
             if (commitCapture(msg.data)) {
-                updateMeasurements(msg.data.scope_params);
+                updateMeasurements(msg.data);
                 document.getElementById('scope-incoherent').hidden = msg.data.coherent !== false;
             }
             break;
