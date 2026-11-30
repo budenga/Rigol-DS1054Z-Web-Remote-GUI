@@ -82,6 +82,8 @@ def test_export_refuses_a_huge_window_unless_forced(npz, tmp_path, monkeypatch, 
     (["stats", "{f}", "--t0", "soon"], "Cannot read the time"),
     (["stats", "{f}", "--vi", "1"], "--vi must look like"),
     (["export", "{f}", "--out", "/no/such/dir/o.csv"], "Cannot write"),
+    (["export", "{f}", "--out", "/tmp/never.csv", "--every", "0"], "--every must be at least 1"),
+    (["export", "{f}", "--out", "/tmp/never.csv", "--max-points", "0"], "--max-points must be at least 1"),
 ])
 def test_errors_are_one_line_with_exit_code_2(argv, msg, npz, capsys):
     argv = [a.replace("{f}", npz) for a in argv]

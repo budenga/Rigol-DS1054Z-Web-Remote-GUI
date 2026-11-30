@@ -152,12 +152,14 @@ def cmd_export(args) -> int:
     a, b = an.window_indices(mc, t0, t1)
     n = max(0, b - a + 1)
     step = 1
-    if args.every:
+    if args.every is not None:
+        if args.every < 1:
+            raise CliError("--every must be at least 1")
         step = args.every
-    elif args.max_points:
+    elif args.max_points is not None:
+        if args.max_points < 1:
+            raise CliError("--max-points must be at least 1")
         step = max(1, math.ceil(n / args.max_points))
-    if step < 1:
-        raise CliError("--every must be at least 1")
     pair = (mc.v_ch, mc.i_ch) if mc.v_ch != mc.i_ch and mc.v_ch in chans and mc.i_ch in chans else None
     try:
         rows = 0
