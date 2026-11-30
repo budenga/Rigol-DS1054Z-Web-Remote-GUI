@@ -28,10 +28,12 @@ from rigol.acquisition import AcquisitionManager, valid_param_spec
 from rigol.measure import valid_app_spec
 from rigol.transport import TransportError
 from .analysis_service import AnalysisService
+from .rawview_service import RawViewService
 from .hub import ClientHub, ClientSession
 
 log = logging.getLogger(__name__)
 
+PENDING_KINDS = ("analysis_window", "analysis_view", "rawview_window", "rawview_view")
 MAX_PARAMS = 200
 MAX_APP_PARAMS = 600        # 37 items x 4 channels, plus two-source pairs
 
@@ -45,13 +47,14 @@ def _num(x, default=None):
 
 
 async def handle_websocket(
-    ws: WebSocket, hub: ClientHub, manager: AcquisitionManager, analysis: AnalysisService
+    ws: WebSocket, hub: ClientHub, manager: AcquisitionManager, analysis: AnalysisService,
+    rawview: RawViewService,
 ) -> None:
     session = ClientSession(ws)
     hub.add(session)
     tasks = [
-        asyncio.create_task(_command_worker(session, manager, analysis), name="ws-commands"),
-        asyncio.create_task(_analysis_worker(session, analysis), name="ws-analysis"),
+        asyncio.create_task(_command_worker(session, manager, analysis, rawview), name="ws-commands"),
+        asyncio.create_task(_analysis_worker(session, analysis, rawview), name="ws-analysis"),
     ]
     try:
         await session.send_json({"type": "state", "data": manager.scope.state_to_dict()})
@@ -60,6 +63,10 @@ async def handle_websocket(
         meta = analysis.meta()
         if meta:
             await session.send_json({"type": "analysis_meta", "data": meta})
+        await session.send_json({"type": "rawview_state", "data": rawview.state()})
+        rmeta = rawview.meta()
+        if rmeta:
+            await session.send_json({"type": "rawview_meta", "data": rmeta})
         await _receive_loop(session, manager)
     except (WebSocketDisconnect, asyncio.CancelledError):
         pass        # client left / server shutting down: the finally block does the cleanup
@@ -82,7 +89,7 @@ async def _receive_loop(session: ClientSession, manager: AcquisitionManager) -> 
         if not isinstance(msg, dict):
             continue
         t = msg.get("type")
-        if t in ("analysis_window", "analysis_view"):
+        if t in PENDING_KINDS:
             session.pending[t] = msg            # superseded requests are simply overwritten
             session.wake.set()
         elif (t == "acq" and msg.get("cmd") == "cancel") or t == "raw_cancel":
@@ -92,12 +99,13 @@ async def _receive_loop(session: ClientSession, manager: AcquisitionManager) -> 
 
 
 async def _command_worker(
-    session: ClientSession, manager: AcquisitionManager, analysis: AnalysisService
+    session: ClientSession, manager: AcquisitionManager, analysis: AnalysisService,
+    rawview: RawViewService,
 ) -> None:
     while True:
         msg = await session.cmd_queue.get()
         try:
-            await _dispatch(session, manager, analysis, msg)
+            await _dispatch(session, manager, analysis, rawview, msg)
         except asyncio.CancelledError:
             raise
         except TransportError as exc:
@@ -107,7 +115,7 @@ async def _command_worker(
             await session.send_json({"type": "error", "msg": f"Internal error: {exc}"})
 
 
-async def _dispatch(session, manager, analysis, msg: dict) -> None:
+async def _dispatch(session, manager, analysis, rawview, msg: dict) -> None:
     t = msg.get("type")
     if t == "control":
         await manager.control(str(msg.get("cmd", "")), msg.get("args") or {})
@@ -151,23 +159,28 @@ async def _dispatch(session, manager, analysis, msg: dict) -> None:
             await session.send_json({"type": "toast", "level": "warn", "msg": err})
     elif t == "analysis_hold":
         await analysis.set_hold(bool(msg.get("on")))
+    elif t == "rawview_config":
+        warn = await rawview.configure(msg)
+        if warn:
+            await session.send_json({"type": "toast", "level": "warn", "msg": warn})
     else:
         log.warning("Unknown message type: %r", t)
 
 
-async def _analysis_worker(session: ClientSession, analysis: AnalysisService) -> None:
-    """Answer only the newest pending window / view request (no queue while dragging)."""
+async def _analysis_worker(session: ClientSession, analysis: AnalysisService,
+                           rawview: RawViewService) -> None:
+    """Answer only the newest pending window / view request of each kind (no queue while dragging)."""
     while True:
         await session.wake.wait()
         session.wake.clear()
         if not session.alive:
             return
-        for kind in ("analysis_window", "analysis_view"):
+        for kind in PENDING_KINDS:
             msg = session.pending.pop(kind, None)
             if msg is None:
                 continue
             try:
-                await _answer(session, analysis, kind, msg)
+                await _answer(session, analysis, rawview, kind, msg)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -177,22 +190,25 @@ async def _analysis_worker(session: ClientSession, analysis: AnalysisService) ->
             session.wake.set()
 
 
-async def _answer(session: ClientSession, analysis: AnalysisService, kind: str, msg: dict) -> None:
+async def _answer(session: ClientSession, analysis: AnalysisService, rawview: RawViewService,
+                  kind: str, msg: dict) -> None:
     req = msg.get("req")
     t0, t1 = _num(msg.get("t0")), _num(msg.get("t1"))
     if t0 is None or t1 is None:
         await session.send_json({"type": "error", "msg": "Window bounds must be finite numbers"})
         return
-    if kind == "analysis_window":
-        stats, rev = await analysis.stats(t0, t1)
-        if "analysis_window" in session.pending:
+    prefix, what = kind.split("_", 1)                 # ("analysis" | "rawview", "window" | "view")
+    service = analysis if prefix == "analysis" else rawview
+    if what == "window":
+        stats, rev = await service.stats(t0, t1)
+        if kind in session.pending:
             return                                  # superseded while computing: drop
         await session.send_json(
-            {"type": "analysis_stats", "data": {"req": req, "rev": rev, "stats": stats}})
+            {"type": f"{prefix}_stats", "data": {"req": req, "rev": rev, "stats": stats}})
     else:
         width = int(_num(msg.get("width"), 800))
-        env, rev = await analysis.envelope(t0, t1, width)
-        if "analysis_view" in session.pending:
+        env, rev = await service.envelope(t0, t1, width)
+        if kind in session.pending:
             return
-        data = {"req": req, "rev": rev, "env": env}
-        await session.send_json({"type": "analysis_envelope", "data": data})
+        await session.send_json(
+            {"type": f"{prefix}_envelope", "data": {"req": req, "rev": rev, "env": env}})

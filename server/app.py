@@ -23,6 +23,7 @@ from rigol.scope import DS1054Z
 from rigol.transport import RawTCPTransport
 from .analysis_service import AnalysisService
 from .hub import ClientHub
+from .rawview_service import RawViewService
 from .ws_handler import handle_websocket
 
 log = logging.getLogger(__name__)
@@ -47,12 +48,13 @@ _scope: DS1054Z | None = None
 _hub: ClientHub | None = None
 _manager: AcquisitionManager | None = None
 _analysis: AnalysisService | None = None
+_rawview: RawViewService | None = None
 _fake = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _transport, _scheduler, _scope, _hub, _manager, _analysis, _fake
+    global _transport, _scheduler, _scope, _hub, _manager, _analysis, _rawview, _fake
 
     path = logsetup.setup_logging(DEBUG, LOG_DIR)      # idempotent; uvicorn has reset its own loggers by now
     if path:
@@ -83,6 +85,7 @@ async def lifespan(app: FastAPI):
     _manager = AcquisitionManager(_scope, _hub, params_provider=_hub.params_union,
                                   app_params_provider=_hub.app_params_union)
     _analysis = AnalysisService(_hub, raw_pending=lambda: _manager.then_raw)
+    _rawview = RawViewService(_hub, last_dump=lambda: _manager.last_dump)
     _manager.raw_channels_provider = lambda: [_analysis.v_ch, _analysis.i_ch]
     _manager.capture_listeners.append(_analysis.on_screen_capture)
     _manager.params_listeners.append(_analysis.on_capture_params)
@@ -183,10 +186,93 @@ async def logs_open(request: Request):
     return {"ok": True, "path": str(folder), "active": current is not None}
 
 
+# --- RAW viewer ----------------------------------------------------------------
+
+@app.post("/rawview/import")
+async def rawview_import(request: Request, name: str = ""):
+    """Raw request body (no multipart): an app ``.npz`` or the app's CSV export."""
+    if not _rawview:
+        return _err(503, "Not ready")
+    data, problem = await _read_body(request)
+    if problem:
+        return problem
+    try:
+        return JSONResponse(await _rawview.import_file(name, data))
+    except an.AnalysisError as exc:
+        return _err(400, str(exc))
+
+
+@app.post("/rawview/from-dump")
+async def rawview_from_dump(id: int | None = None):
+    """Open the server's last Save RAW read in the RAW viewer (no upload)."""
+    if not _rawview:
+        return _err(503, "Not ready")
+    try:
+        return JSONResponse(await _rawview.from_dump(id))
+    except an.AnalysisError as exc:
+        return _err(409 if "newer" in str(exc) else 404, str(exc))
+
+
+@app.get("/rawview/export.npz")
+async def rawview_export_npz(rev: int | None = None):
+    if not _rawview:
+        return _err(503, "Not ready")
+    if rev is not None and rev != _rawview.rev:
+        return _err(409, "The open file changed; export again")
+    data = await _rawview.export_npz()
+    if data is None:
+        return _err(404, "No file open")
+    mc = _rawview.current
+    base = Path(mc.name).stem if mc.name and not mc.name.startswith("RAW read") else f"DS1054Z_raw_{_stamp(mc)}"
+    return Response(data, media_type="application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="{quote(base)}.npz"'})
+
+
+@app.get("/rawview/export.csv")
+async def rawview_export_csv(t0: float | None = None, t1: float | None = None,
+                             rev: int | None = None):
+    mc = _rawview.current if _rawview else None
+    if mc is None:
+        return _err(404, "No file open")
+    if rev is not None and rev != _rawview.rev:
+        return _err(409, "The open file changed; export again")
+    a = mc.t_start if t0 is None else t0
+    b = mc.t_end if t1 is None else t1
+    if not (math.isfinite(a) and math.isfinite(b)):
+        return _err(400, "t0 and t1 must be finite numbers")
+    lo, hi = an.window_indices(mc, a, b)
+    if hi - lo + 1 > an.MAX_CSV_EXPORT:
+        return _err(413, f"Window has {hi - lo + 1:,} samples; CSV export is limited to "
+                         f"{an.MAX_CSV_EXPORT:,}. Narrow the window.")
+    name = f"DS1054Z_rawview_{_stamp(mc)}.csv"
+    return StreamingResponse(
+        _rawview.csv_iter(a, b), media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{quote(name)}"'})
+
+
 # --- analysis import / export ------------------------------------------------
 
 def _err(status: int, msg: str, **extra) -> JSONResponse:
     return JSONResponse({"ok": False, "error": msg, **extra}, status_code=status)
+
+
+async def _read_body(request: Request) -> tuple[bytes, JSONResponse | None]:
+    """The raw request body, refusing anything above MAX_IMPORT_BYTES (also for chunked uploads)."""
+    try:
+        if int(request.headers.get("content-length", "0")) > MAX_IMPORT_BYTES:
+            return b"", _err(413, "File is too large")
+    except ValueError:
+        pass
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_IMPORT_BYTES:
+            return b"", _err(413, "File is too large")
+        chunks.append(chunk)
+    data = b"".join(chunks)
+    if not data:
+        return b"", _err(400, "The file is empty")
+    return data, None
 
 
 @app.post("/analysis/import")
@@ -195,20 +281,9 @@ async def analysis_import(request: Request, name: str = "", v_ch: int | None = N
     """Raw request body (no multipart). ``.csv`` or ``.npz`` by the ``name`` extension."""
     if not _analysis:
         return _err(503, "Not ready")
-    try:
-        if int(request.headers.get("content-length", "0")) > MAX_IMPORT_BYTES:
-            return _err(413, "File is too large")
-    except ValueError:
-        pass
-    chunks, size = [], 0
-    async for chunk in request.stream():          # also enforces the limit for chunked uploads
-        size += len(chunk)
-        if size > MAX_IMPORT_BYTES:
-            return _err(413, "File is too large")
-        chunks.append(chunk)
-    data = b"".join(chunks)
-    if not data:
-        return _err(400, "The file is empty")
+    data, problem = await _read_body(request)
+    if problem:
+        return problem
     try:
         result = await _analysis.import_file(name, data, v_ch, i_ch)
     except an.ChannelsMissing as exc:
@@ -261,11 +336,11 @@ async def analysis_export_csv(t0: float | None = None, t1: float | None = None,
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
-    if not _manager or not _hub or not _analysis:
+    if not _manager or not _hub or not _analysis or not _rawview:
         await ws.close(code=1011, reason="Scope not connected")
         return
     try:
-        await handle_websocket(ws, _hub, _manager, _analysis)
+        await handle_websocket(ws, _hub, _manager, _analysis, _rawview)
     except WebSocketDisconnect:
         log.info("WebSocket client disconnected")
     except Exception as exc:

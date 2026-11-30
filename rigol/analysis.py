@@ -398,8 +398,14 @@ def _sig5(arr: np.ndarray) -> list:
     return out
 
 
-def envelope(cap: AnalysisCapture, t0: float, t1: float, width: int) -> dict:
-    """min/max per bucket for v, i, p over [t0, t1]; the samples themselves if few."""
+def envelope_lanes(cap, t0: float, t1: float, width: int, lanes: dict) -> dict:
+    """min/max per bucket for each lane over [t0, t1]; the samples themselves if few.
+
+    ``cap`` only needs ``t0``, ``dt``, ``n`` and ``t_end`` (an ``AnalysisCapture`` or a
+    ``rawfile.MultiCapture``); ``lanes`` maps a lane name to ``fn(slice) -> array`` so that
+    derived lanes (p = v*i) are only computed for the window. Output keys: ``<lane>`` (samples
+    mode) or ``<lane>_min`` / ``<lane>_max`` (envelope mode).
+    """
     width = int(max(1, min(width, 4000)))
     a, b = window_indices(cap, t0, t1)
     if b < a:
@@ -407,23 +413,27 @@ def envelope(cap: AnalysisCapture, t0: float, t1: float, width: int) -> dict:
     n_w = b - a + 1
     t_a = cap.t0 + a * cap.dt
     t_b = cap.t0 + b * cap.dt
-    if n_w <= width:
-        sl = slice(a, b + 1)
-        v, i, p = cap.v[sl], cap.i[sl], cap.p[sl]
-        t = (t_a + np.arange(n_w) * cap.dt)
-        return {
-            "mode": "samples", "n": n_w, "t_a": t_a, "t_b": t_b, "width": width,
-            "t": [float(f"{x:.12g}") for x in t.tolist()],
-            "v": _sig5(v), "i": _sig5(i), "p": _sig5(p),
-        }
-    starts = (np.arange(width, dtype=np.int64) * n_w) // width
     sl = slice(a, b + 1)
+    if n_w <= width:
+        t = (t_a + np.arange(n_w) * cap.dt)
+        out = {"mode": "samples", "n": n_w, "t_a": t_a, "t_b": t_b, "width": width,
+               "t": [float(f"{x:.12g}") for x in t.tolist()]}
+        for name, fn in lanes.items():
+            out[name] = _sig5(fn(sl))
+        return out
+    starts = (np.arange(width, dtype=np.int64) * n_w) // width
     out = {"mode": "envelope", "n": n_w, "t_a": t_a, "t_b": t_b, "width": width}
-    for name, arr in (("v", cap.v), ("i", cap.i), ("p", cap.p)):
-        seg = arr[sl]
+    for name, fn in lanes.items():
+        seg = fn(sl)
         out[f"{name}_min"] = _sig5(np.fmin.reduceat(seg, starts))
         out[f"{name}_max"] = _sig5(np.fmax.reduceat(seg, starts))
     return out
+
+
+def envelope(cap: AnalysisCapture, t0: float, t1: float, width: int) -> dict:
+    """min/max per bucket for v, i, p over [t0, t1]; the samples themselves if few."""
+    return envelope_lanes(cap, t0, t1, width, {
+        "v": lambda sl: cap.v[sl], "i": lambda sl: cap.i[sl], "p": lambda sl: cap.p[sl]})
 
 
 # ---------------------------------------------------------------------------
