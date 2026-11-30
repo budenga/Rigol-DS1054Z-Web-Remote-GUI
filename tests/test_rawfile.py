@@ -241,7 +241,7 @@ def test_csv_export_rows_columns_and_guard(monkeypatch):
     mc = make()
     text = "".join(rf.export_csv_iter(mc, 0.0, 0.001, [1, 4], (1, 4)))
     lines = text.strip().split("\n")
-    assert lines[0] == "t_s,ch1,ch4,p"
+    assert lines[0] == "t_s,ch1_V,ch4_A,p_W"
     a, b = an.window_indices(mc, 0.0, 0.001)
     assert len(lines) - 1 == b - a + 1
     row = lines[1].split(",")

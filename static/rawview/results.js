@@ -6,7 +6,7 @@
  * items per visible channel (computed on the window, unlike the scope's whole-screen values).
  */
 
-import { formatSI, formatInt, formatTime } from '../analysis/format.js';
+import { formatSI, formatInt, formatTime, formatMilli } from '../analysis/format.js';
 import { formatMeasurement, itemInfo, specKey } from '../meas_catalog.js';
 
 function _esc(s) {
@@ -41,16 +41,16 @@ export function renderChannels(table, stats, rs) {
 
 const POWER_ROWS = [
     ['v_avg', 'Vavg', 'V'], ['i_avg', 'Iavg', 'A'], ['p_avg', 'Pavg', 'W'], ['i_rms', 'Irms', 'A'],
-    ['p_max', 'Ppeak', 'W'], ['energy_j', 'Energy', 'J'], ['energy_mwh', 'Energy', 'mWh'],
-    ['charge_mah', 'Charge', 'mAh'], ['dt_window', 'Window Δt', 's'],
+    ['p_max', 'Ppeak', 'W'], ['energy_j', 'Energy', 'J'], ['energy_mwh', 'Energy', 'Wh', 'milli'],
+    ['charge_mah', 'Charge', 'Ah', 'milli'], ['dt_window', 'Window Δt', 's'],
 ];
 
 /** [{label, text}] of the power block. */
 export function powerRows(power) {
     if (!power) return [];
-    return POWER_ROWS.map(([k, label, unit]) => {
+    return POWER_ROWS.map(([k, label, unit, kind]) => {
         const v = power[k];
-        return { label, text: v == null ? 'n/a' : formatSI(v, unit) };
+        return { label, text: v == null ? 'n/a' : kind === 'milli' ? formatMilli(v, unit) : formatSI(v, unit) };
     });
 }
 
@@ -75,7 +75,7 @@ export function measRows(stats, cfg, rs, fileChannels) {
                         text: stats ? formatMeasurement(info.item, v) : '…', cells: [] });
         } else {
             const cells = rs.visible.map((ch) => ({
-                ch, text: stats ? formatMeasurement(info.item, stats.measure?.[specKey(info.item, ch)]) : '…',
+                ch, text: stats ? formatMeasurement(info.item, stats.measure?.[specKey(info.item, ch)], ch === rs.i_ch) : '…',
             }));
             rows.push({ label: info.label, two: false, cells });
         }

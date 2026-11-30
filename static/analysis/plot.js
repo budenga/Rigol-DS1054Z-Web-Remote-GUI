@@ -178,18 +178,25 @@ export class Plot {
             ctx.strokeStyle = c['plot-frame'];
             ctx.strokeRect(M.l + 0.5, lane.y0 + 0.5, w - M.l - M.r - 1, lane.y1 - lane.y0 - 1);
 
-            // y labels
+            // lane label (top left) and y labels; a tick label that would run into the lane label is left out
+            const laneText = `${lane.label} [${lane.unit}]`;
+            ctx.font = '600 12px ui-sans-serif, sans-serif';
+            const labelRight = 6 + ctx.measureText(laneText).width;
+            ctx.font = '11px ui-monospace, Menlo, Consolas, monospace';
             ctx.fillStyle = c['text-dim'];
             ctx.textAlign = 'right';
             for (const v of yt) {
                 const y = yOf(v);
                 if (y < lane.y0 + 6 || y > lane.y1 - 6) continue;
-                ctx.fillText(formatSI(v, '', 3).trim(), M.l - 6, y);
+                const text = formatSI(v, '', 3).trim();
+                const tickLeft = M.l - 6 - ctx.measureText(text).width;
+                if (Math.abs(y - (lane.y0 + 10)) < 11 && tickLeft < labelRight) continue;
+                ctx.fillText(text, M.l - 6, y);
             }
             ctx.fillStyle = color;
             ctx.font = '600 12px ui-sans-serif, sans-serif';
             ctx.textAlign = 'left';
-            ctx.fillText(`${lane.label} [${lane.unit}]`, 6, lane.y0 + 10);
+            ctx.fillText(laneText, 6, lane.y0 + 10);
             ctx.font = '11px ui-monospace, Menlo, Consolas, monospace';
 
             // zero line for I and P lanes

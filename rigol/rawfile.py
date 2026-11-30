@@ -319,10 +319,16 @@ def measure_window(mc: MultiCapture, t0: float, t1: float, ch: int, items: list[
 # CSV export
 # ---------------------------------------------------------------------------
 
+def csv_header(chans: list[int], p_pair: tuple[int, int] | None) -> list[str]:
+    """``t_s,ch1_V,...,ch4_A,p_W``: the channel chosen as current is in amps, the others in volts."""
+    i_ch = p_pair[1] if p_pair else None
+    return ["t_s"] + [f"ch{c}_{'A' if c == i_ch else 'V'}" for c in chans] + (["p_W"] if p_pair else [])
+
+
 def export_csv_iter(mc: MultiCapture, t0: float, t1: float, chans: list[int],
                     p_pair: tuple[int, int] | None = None, step: int = 1,
                     force: bool = False) -> Iterator[str]:
-    """``t_s,ch<n>...[,p]`` rows of the window (every ``step``-th sample).
+    """``t_s,ch<n>_<unit>...[,p_W]`` rows of the window (every ``step``-th sample).
 
     Refuses more than 2 M rows (no silent decimation) unless ``force``.
     """
@@ -334,7 +340,7 @@ def export_csv_iter(mc: MultiCapture, t0: float, t1: float, chans: list[int],
             f"Window has {n:,} rows; CSV export is limited to {an.MAX_CSV_EXPORT:,}. "
             "Narrow the window or decimate (--every / --max-points).")
     chans = [c for c in chans if c in mc.channels]
-    head = ["t_s"] + [f"ch{c}" for c in chans] + (["p"] if p_pair else [])
+    head = csv_header(chans, p_pair)
     yield ",".join(head) + "\n"
     if n <= 0:
         return

@@ -132,16 +132,18 @@ def cmd_stats(args) -> int:
     print(f"{'':6}{'min':>12}{'max':>12}{'pk-pk':>12}{'mean':>12}{'rms':>12}{'clipped':>10}")
     for c in chans:
         d = out["channels"][c]
-        print(f"CH{c:<4}" + "".join(f"{_fmt(d[k]):>12}" for k in ("min", "max", "vpp", "mean", "rms"))
+        unit = "A" if pair and c == pair[1] else "V"
+        print(f"CH{c:<4}" + "".join(f"{_fmt(d[k], unit):>12}" for k in ("min", "max", "vpp", "mean", "rms"))
               + f"{d['n_clipped']:>10,}")
     if out["power"]:
         p = out["power"]
         print(f"\nP = v*i (V = CH{p['v_ch']}, I = CH{p['i_ch']}):")
         for key, label, unit in (("v_avg", "Vavg", "V"), ("i_avg", "Iavg", "A"), ("p_avg", "Pavg", "W"),
                                  ("i_rms", "Irms", "A"), ("p_max", "Ppeak", "W"), ("energy_j", "Energy", "J"),
-                                 ("energy_mwh", "Energy", "mWh"), ("charge_mah", "Charge", "mAh"),
+                                 ("energy_mwh", "Energy", "Wh"), ("charge_mah", "Charge", "Ah"),
                                  ("dt_window", "Window dt", "s")):
-            print(f"  {label:<10}{_fmt(p[key], unit)}")
+            val = p[key] / 1000 if key in ("energy_mwh", "charge_mah") and p[key] is not None else p[key]
+            print(f"  {label:<10}{_fmt(val, unit)}")
     return 0
 
 

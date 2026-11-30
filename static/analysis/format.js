@@ -57,6 +57,17 @@ export function formatFixed(value, unit = '', sig = 4) {
     return `${value.toFixed(_decimals(value, sig))} ${unit}`.trim();
 }
 
+/**
+ * Energy given in mWh / charge given in mAh. From 0.1 upwards they are shown in the fixed unit
+ * ("0.2784 mAh", like the Power analysis table); below that the prefix goes on the base unit
+ * ("66.43 µAh") instead of stacking on the "m" ("66.43 mmAh").
+ */
+export function formatMilli(value, base) {
+    if (value === null || value === undefined || Number.isNaN(value)) return 'n/a';
+    if (!Number.isFinite(value) || value === 0 || Math.abs(value) >= 0.1) return formatFixed(value, `m${base}`);
+    return formatSI(value / 1000, base);
+}
+
 export function formatInt(value) {
     if (value === null || value === undefined || Number.isNaN(value)) return 'n/a';
     return Math.round(value).toLocaleString('en-US');

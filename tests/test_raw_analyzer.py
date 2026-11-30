@@ -57,7 +57,7 @@ def test_export_writes_the_window_and_decimates(npz, tmp_path, capsys):
     out = tmp_path / "o.csv"
     assert tool.main(["export", npz, "--out", str(out), "--t0=0", "--t1=1ms", "--ch", "1,4"]) == 0
     rows = list(csv.reader(out.open()))
-    assert rows[0] == ["t_s", "ch1", "ch4", "p"] and len(rows) == 1 + 101
+    assert rows[0] == ["t_s", "ch1_V", "ch4_A", "p_W"] and len(rows) == 1 + 101
     assert tool.main(["export", npz, "--out", str(out), "--every", "100"]) == 0
     assert len(list(csv.reader(out.open()))) == 1 + N // 100
     assert tool.main(["export", npz, "--out", str(out), "--max-points", "500"]) == 0
@@ -122,3 +122,14 @@ def test_plot_needs_matplotlib_or_writes_a_png(npz, tmp_path, capsys):
         return
     assert tool.main(["plot", npz, "--out", str(out)]) == 0
     assert out.read_bytes()[:4] == b"\x89PNG"
+
+
+def test_text_output_never_stacks_prefixes_and_uses_amps_for_the_current_channel(npz, capsys):
+    assert tool.main(["stats", npz, "--t0=0", "--t1=1ms"]) == 0
+    out = capsys.readouterr().out
+    assert "mmAh" not in out and "mmWh" not in out and "µmAh" not in out
+    assert "Charge" in out and "Ah" in out
+    ch4 = next(line for line in out.splitlines() if line.startswith("CH4"))
+    assert " A" in ch4 and " V" not in ch4
+    ch1 = next(line for line in out.splitlines() if line.startswith("CH1"))
+    assert " V" in ch1

@@ -65,12 +65,20 @@ export function specKey(item, a, b = null) {
     return b ? `${item},CHAN${a},CHAN${b}` : `${item},CHAN${a}`;
 }
 
-/** Text of one value in the table and in the saved PNG. null = undefined on this signal. */
-export function formatMeasurement(item, v) {
+/** The unit of an item on a current channel: volts become amps (V, V², V/s, V·s -> A, A², A/s, A·s). */
+export function unitFor(unit, current = false) {
+    return current ? unit.replace(/^V/, 'A') : unit;
+}
+
+/**
+ * Text of one value in the table and in the saved PNG. null = undefined on this signal.
+ * @param {boolean} [current] the channel carries a current: voltage-type items are shown in amps
+ */
+export function formatMeasurement(item, v, current = false) {
     const info = itemInfo(item);
     if (v === undefined) return '—';
     if (v === null || Number.isNaN(v)) return '—';
-    const unit = info ? info.unit : '';
+    const unit = unitFor(info ? info.unit : '', current);
     if (unit === 'count') return String(Math.round(v));
     if (unit === '%') return `${(v * 100).toFixed(Math.abs(v) < 0.1 ? 2 : 1)} %`;
     if (unit === '°') return `${v.toFixed(Math.abs(v) < 100 ? 1 : 0)} °`;

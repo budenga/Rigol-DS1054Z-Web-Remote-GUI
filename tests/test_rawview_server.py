@@ -147,7 +147,7 @@ def test_export_endpoints_and_their_guards(client, monkeypatch):
     assert back.channels[2].raw.tobytes() == make().channels[2].raw.tobytes()
     csv = client.get("/rawview/export.csv", params={"t0": 0.0, "t1": 0.0005, "rev": rev})
     lines = csv.text.strip().split("\n")
-    assert lines[0] == "t_s,ch1,ch2,ch4,p" and 40 < len(lines) < 60
+    assert lines[0] == "t_s,ch1_V,ch2_V,ch4_A,p_W" and 40 < len(lines) < 60
     assert client.get("/rawview/export.csv", params={"rev": rev + 5}).status_code == 409
     assert client.get("/rawview/export.csv", params={"t0": "nan"}).status_code == 400
     monkeypatch.setattr(an, "MAX_CSV_EXPORT", 500)

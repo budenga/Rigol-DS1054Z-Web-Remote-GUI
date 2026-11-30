@@ -63,7 +63,7 @@ function _loadCfg() {
 }
 
 /** The specs the server should measure on the window: items x visible channels (pairs for two-source). */
-function _desiredMeas() {
+function _desiredMeas(visible = rs.visible) {
     const out = [];
     const chs = meta ? meta.channels : [];
     for (const [key, e] of Object.entries(cfg.sel)) {
@@ -72,7 +72,7 @@ function _desiredMeas() {
         if (info.two) {
             if (chs.includes(e.a) && chs.includes(e.b)) out.push(specKey(info.item, e.a, e.b));
         } else {
-            for (const ch of rs.visible) out.push(specKey(info.item, ch));
+            for (const ch of visible) out.push(specKey(info.item, ch));
         }
     }
     return out;
@@ -144,6 +144,10 @@ function _onMeta(m) {
     els.info.hidden = false;
     els.info.textContent = `${m.name || 'file'} · ${formatInt(m.n)} pts · Δt ${formatTime(m.dt, 4)}/sample`;
     plot.setLanes(_lanes());
+    // a new file (or a reconnect): tell the server which measurements this tab wants. Done here and on
+    // the user's own edits only, never in reaction to the state echo: two tabs with different
+    // selections would otherwise overwrite each other's specs forever.
+    sendMessage({ type: 'rawview_config', meas: _desiredMeas(newFile ? m.channels : rs.visible) });
     flushWindow(plot.win.a, plot.win.b);
     requestView();
     _syncInputs();
@@ -156,8 +160,6 @@ function _onState(s) {
     if (document.activeElement !== els.ithr) els.ithr.value = String(s.i_threshold);
     const lanesChanged = JSON.stringify([old.visible, old.v_ch, old.i_ch]) !== JSON.stringify([s.visible, s.v_ch, s.i_ch]);
     if (meta && s.has_file) {
-        // the server keeps the specs of the previous file / session: bring them in line with this selection
-        if (JSON.stringify(s.meas) !== JSON.stringify(_desiredMeas())) _pushConfig();
         if (lanesChanged || old.rev !== s.rev) {
             plot.setLanes(_lanes());
             flushWindow(plot.win.a, plot.win.b);
