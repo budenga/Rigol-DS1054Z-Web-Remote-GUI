@@ -484,15 +484,15 @@ class AcquisitionManager:
             complete = True
         finally:
             cap.params_pending = False
-            msg: dict = {"id": cap.id, "scope_params": dict(cap.scope_params)}
-            if not complete:
-                msg["partial"] = True
-            await self.sink.broadcast_json({"type": "capture_params", "data": msg})
-            for fn in list(self.params_listeners):
+            for fn in list(self.params_listeners):      # server state first, then the clients
                 try:
                     await fn(cap)
                 except Exception:
                     log.exception("params listener failed")
+            msg: dict = {"id": cap.id, "scope_params": dict(cap.scope_params)}
+            if not complete:
+                msg["partial"] = True
+            await self.sink.broadcast_json({"type": "capture_params", "data": msg})
 
     # ------------------------------------------------------------------- RAW
 
