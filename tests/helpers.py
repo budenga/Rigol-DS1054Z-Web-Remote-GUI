@@ -12,6 +12,7 @@ from rigol.transport import RawTCPTransport
 @asynccontextmanager
 async def scope_stack(**fake_kw):
     fake_kw.setdefault("wait_range", (0.02, 0.05))
+    fake_kw.setdefault("prefill_s", 0.05)
     fake = FakeScope(port=0, **fake_kw)
     await fake.start()
     transport = RawTCPTransport("127.0.0.1", fake.port)

@@ -318,3 +318,29 @@ def test_changing_channels_while_held_keeps_the_displayed_capture():
             assert svc.current.id == first and svc.current.i_ch == 2
             assert svc.held_count == 1                                # still held
     run(go())
+
+
+def test_single_survives_long_pretrigger_run_phase():
+    """Hardware (fw 00.04.04.SP4, 200 ms/div): after :SING the scope reports RUN for
+    over a second while it fills the pre-trigger memory. That is not someone pressing RUN."""
+    async def go():
+        async with scope_stack(prefill_s=1.2) as (fake, scope):
+            sink = Sink()
+            m = AcquisitionManager(scope, sink)
+            await m.command("single")
+            await wait_for(lambda: m.capture_count == 1, timeout=8)
+            assert m.mode == "single" and not m.armed
+            assert not any("RUN" in t["msg"] for t in sink.of_type("toast"))
+    run(go())
+
+
+def test_run_that_never_ends_still_counts_as_hijack():
+    async def go():
+        async with scope_stack(prefill_s=1000) as (fake, scope):
+            await scope.set_timebase_scale(0.01)       # screen 120 ms -> short grace
+            sink = Sink()
+            m = AcquisitionManager(scope, sink)
+            await m.command("single")
+            await wait_for(lambda: m.mode == "free" and not m.armed, timeout=8)
+            assert m.capture_count == 0
+    run(go())

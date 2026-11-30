@@ -7,6 +7,10 @@ All notable changes to this project are listed here. Versions follow [Semantic V
 ### Added
 - GitHub Actions workflow that runs the test suite on Linux and macOS.
 
+### Fixed
+- Single/Repeat captures never appeared at slow timebases: after `:SING` the scope reports RUN while it fills the pre-trigger memory, and the app took that for someone pressing RUN and switched to Free mode. RUN now counts as a manual RUN only when it outlasts a whole screen. The fake scope reproduces the RUN phase.
+- `--debug` log files no longer repeat uvicorn lines.
+
 ## [0.1.0] - 2026-11-18
 
 First usable release.
