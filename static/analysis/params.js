@@ -9,7 +9,7 @@
 
 import { loadPref, savePref } from '../bus.js';
 import { openPopover, closePopover } from '../popover.js';
-import { formatSI, formatFixed, formatInt } from './format.js';
+import { formatSI, formatFixed, formatInt, formatSquared } from './format.js';
 
 const STORE = 'ds1054z.params.v1';
 
@@ -163,7 +163,8 @@ export function describeEntry(e, stats, scopeParams) {
     }
     const v = scopeParams ? scopeParams[e.id] : undefined;
     const unit = scopeUnit(e.id);
-    const text = v === undefined ? '—' : v === null ? 'n/a' : formatSI(v, unit);
+    const text = v === undefined ? '—' : v === null ? 'n/a'
+        : unit.includes('²') ? formatSquared(v, unit) : formatSI(v, unit);
     return { label: scopeLabel(e.id), text, tag: 'scope' };
 }
 

@@ -66,7 +66,7 @@ async def handle_websocket(
         meta = analysis.meta()
         if meta:
             await session.send_json({"type": "analysis_meta", "data": meta})
-        await session.send_json({"type": "rawview_state", "data": rawview.state(session.rv)})
+        await session.send_json({"type": "rawview_state", "data": rawview.state(session.rv, session.tab)})
         rmeta = rawview.meta()
         if rmeta:
             await session.send_json({"type": "rawview_meta", "data": rmeta})
@@ -169,7 +169,7 @@ async def _dispatch(session, manager, analysis, rawview, msg: dict) -> None:
         await analysis.set_hold(bool(msg.get("on")))
     elif t == "rawview_config":
         warn = await rawview.configure(session.rv, msg)
-        await session.send_json({"type": "rawview_state", "data": rawview.state(session.rv)})
+        await session.send_json({"type": "rawview_state", "data": rawview.state(session.rv, session.tab)})
         if warn:
             await session.send_json({"type": "toast", "level": "warn", "msg": warn})
     else:

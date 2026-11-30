@@ -68,6 +68,19 @@ export function formatMilli(value, base) {
     return formatSI(value / 1000, base);
 }
 
+/**
+ * Squared units (V², A²) take no SI prefix: "milli" of a square is 10^-6, not 10^-3, so 2.5e-3 V²
+ * must not read "2.50 mV²". Three significant digits, or an exponent outside 0.01 .. 1000.
+ */
+export function formatSquared(value, unit) {
+    if (value === null || value === undefined || Number.isNaN(value)) return 'n/a';
+    if (!Number.isFinite(value)) return value > 0 ? `+∞ ${unit}` : `−∞ ${unit}`;
+    if (value === 0) return `0 ${unit}`;
+    const a = Math.abs(value);
+    const text = a >= 0.01 && a < 1000 ? value.toPrecision(3) : value.toExponential(2).replace('e+', 'e');
+    return `${text} ${unit}`;
+}
+
 export function formatInt(value) {
     if (value === null || value === undefined || Number.isNaN(value)) return 'n/a';
     return Math.round(value).toLocaleString('en-US');

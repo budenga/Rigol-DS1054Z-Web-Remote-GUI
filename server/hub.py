@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from dataclasses import dataclass, field
 
 from fastapi import WebSocket
@@ -27,6 +28,7 @@ class ClientSession:
     alive: bool = True
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)   # one frame on the wire at a time
     rv: object = None                                       # this tab's RawViewConfig (server/rawview_service.py)
+    tab: str = field(default_factory=lambda: uuid.uuid4().hex)   # lets HTTP requests name the tab they come from
 
     async def send_json(self, msg: dict) -> None:
         async with self.send_lock:
@@ -62,6 +64,12 @@ class ClientHub:
 
     def remove(self, s: ClientSession) -> None:
         self.sessions.discard(s)
+
+    def find_tab(self, tab_id: str | None):
+        """The session of the tab with this id, or None."""
+        if not tab_id:
+            return None
+        return next((s for s in self.sessions if s.tab == tab_id), None)
 
     def params_union(self) -> list[str]:
         out: dict[str, None] = {}

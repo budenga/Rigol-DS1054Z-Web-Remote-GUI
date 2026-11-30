@@ -64,9 +64,9 @@ class RawViewService:
 
     # ---------------------------------------------------------------- state
 
-    def state(self, cfg: RawViewConfig) -> dict:
+    def state(self, cfg: RawViewConfig, tab: str | None = None) -> dict:
         d = self.last_dump()
-        return {
+        return {"tab": tab,
             "has_file": self.current is not None, "rev": self.rev, "v_ch": cfg.v_ch,
             "i_ch": cfg.i_ch, "visible": list(cfg.visible), "meas": list(cfg.meas),
             "i_threshold": cfg.i_threshold, "last_dump_id": d[0] if d else None,
@@ -96,7 +96,7 @@ class RawViewService:
         await self.hub.broadcast_json({"type": "rawview_meta", "data": self.meta()})
         for s in sessions:
             if s.rv is not None:
-                await s.send_json({"type": "rawview_state", "data": self.state(s.rv)})
+                await s.send_json({"type": "rawview_state", "data": self.state(s.rv, s.tab)})
 
     def _free_hidden(self) -> None:
         if self.current is None:
@@ -199,14 +199,22 @@ class RawViewService:
 
     # --------------------------------------------------------------- export
 
-    async def export_npz(self) -> bytes | None:
+    def config_of(self, tab_id: str | None) -> RawViewConfig | None:
+        """The configuration of the tab that made an HTTP request (its id travels in ``?tab=``)."""
+        s = self.hub.find_tab(tab_id)
+        return s.rv if s is not None else None
+
+    async def export_npz(self, cfg: RawViewConfig | None = None) -> bytes | None:
+        """All channels, bit-exact. With the asking tab's ``cfg`` the file records that tab's V/I pair
+        (or none), not the one the file was opened with."""
         mc = self.current
         if mc is None:
             return None
+        pair = "auto" if cfg is None else cfg.pair
 
         def build() -> bytes:
             buf = io.BytesIO()
-            rf.save_npz(mc, buf)
+            rf.save_npz(mc, buf, pair=pair)
             return buf.getvalue()
 
         return await asyncio.to_thread(build)

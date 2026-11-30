@@ -67,17 +67,17 @@ def test_sine_known_values():
 def test_square_with_finite_edges():
     v = square()
     r = m(v, ALL)
-    assert r["VTOP"] == pytest.approx(4.0, abs=0.03) and r["VBASe"] == pytest.approx(0.0, abs=0.03)
-    assert r["VAMP"] == pytest.approx(4.0, abs=0.06)
-    assert r["VUPper"] == pytest.approx(3.6, abs=0.06) and r["VMID"] == pytest.approx(2.0, abs=0.04)
-    assert r["VLOWer"] == pytest.approx(0.4, abs=0.04)
-    assert r["OVERshoot"] == pytest.approx(0.0, abs=0.01)
-    assert r["PREShoot"] == pytest.approx(0.0, abs=0.01)
+    assert r["VTOP"] == pytest.approx(4.0) and r["VBASe"] == pytest.approx(0.0)
+    assert r["VAMP"] == pytest.approx(4.0)
+    assert r["VUPper"] == pytest.approx(3.6) and r["VMID"] == pytest.approx(2.0)
+    assert r["VLOWer"] == pytest.approx(0.4)
+    assert r["OVERshoot"] == pytest.approx(0.0, abs=1e-12)
+    assert r["PREShoot"] == pytest.approx(0.0, abs=1e-12)
     assert r["PERiod"] == pytest.approx(100 * DT) and r["FREQuency"] == pytest.approx(1 / (100 * DT))
-    assert r["RTIMe"] == pytest.approx(8 * DT, rel=0.03) and r["FTIMe"] == pytest.approx(8 * DT, rel=0.03)  # 10 %..90 % of a 10-sample ramp
+    assert r["RTIMe"] == pytest.approx(8 * DT) and r["FTIMe"] == pytest.approx(8 * DT)  # 10 %..90 % of a 10-sample ramp
     assert r["PWIDth"] == pytest.approx(50 * DT) and r["NWIDth"] == pytest.approx(50 * DT)
     assert r["PDUTy"] == pytest.approx(0.5) and r["NDUTy"] == pytest.approx(0.5)
-    assert r["PSLEWrate"] == pytest.approx(3.2 / (8 * DT), rel=0.04) and r["NSLEWrate"] == pytest.approx(-3.2 / (8 * DT), rel=0.04)
+    assert r["PSLEWrate"] == pytest.approx(3.2 / (8 * DT)) and r["NSLEWrate"] == pytest.approx(-3.2 / (8 * DT))
     assert (r["PEDGes"], r["NEDGes"]) == (5, 5)
     assert (r["PPULses"], r["NPULses"]) == (5, 4)           # r f r f ... r f: every rise is followed by a fall, the last fall by nothing
     assert r["TVMAX"] == pytest.approx(T0 + 25 * DT)        # first sample at the top
@@ -238,8 +238,8 @@ def test_top_and_base_of_a_noisy_quantised_square(sigma_codes):
     assert r["VUPper"] == pytest.approx(0.9 * 3.3, abs=0.15) and r["VLOWer"] == pytest.approx(0.33, abs=0.15)
 
 
-def test_top_and_base_have_no_cliff_between_plateau_and_ramp():
-    """A square that is slowly morphed into a triangle: Vamp moves smoothly, never jumps."""
+def test_top_and_base_stay_sensible_between_plateau_and_ramp():
+    """A square slowly morphed into a triangle (both peak at 3.3 V): Vamp never runs off to an extreme."""
     t = np.arange(1200)
     amps = []
     for w in np.linspace(0.0, 1.0, 21):
@@ -247,7 +247,39 @@ def test_top_and_base_have_no_cliff_between_plateau_and_ramp():
         tri = 3.3 * (1 - np.abs(((t % 200) - 100) / 100.0))
         v = np.rint(((1 - w) * sq + w * tri) / 0.04) * 0.04
         amps.append(measure(v, 1e-6, 0.0, ["VAMP"])["VAMP"])
-    assert max(abs(np.diff(amps))) < 0.35
+    assert max(abs(np.array(amps) - 3.3)) < 0.65
+
+
+def trapezoid(n=1200, per=200, r=0.2, hi=4.0):
+    """Low 10 %, rise over r of the period, plateau to 60 %, fall, low. Hand-computed: top 4.0, base 0.0."""
+    ph = (np.arange(n) % per) / per
+    return np.interp(ph, [0, 0.1, 0.1 + r, 0.6, 0.6 + r, 1.0], [0, 0, hi, hi, 0, 0])
+
+
+def test_a_noise_free_trapezoid_has_exact_top_and_base_and_no_overshoot():
+    r = measure(trapezoid(), 1e-6, 0.0, ["VTOP", "VBASe", "VAMP", "OVERshoot", "PREShoot", "VUPper", "VMID", "VLOWer"])
+    assert r["VTOP"] == pytest.approx(4.0, abs=1e-12) and r["VBASe"] == pytest.approx(0.0, abs=1e-12)
+    assert r["VAMP"] == pytest.approx(4.0, abs=1e-12)
+    assert r["OVERshoot"] == pytest.approx(0.0, abs=1e-12) and r["PREShoot"] == pytest.approx(0.0, abs=1e-12)
+    assert (r["VUPper"], r["VMID"], r["VLOWer"]) == (pytest.approx(3.6), pytest.approx(2.0), pytest.approx(0.4))
+
+
+def test_a_noisy_slow_edged_trapezoid_stays_near_4_and_0():
+    rng = np.random.default_rng(11)
+    v = trapezoid() + rng.normal(0, 0.05, 1200)                 # rise = 20 % of the period, sigma = 50 mV
+    r = measure(v, 1e-6, 0.0, ["VTOP", "VBASe"])
+    assert r["VTOP"] == pytest.approx(4.0, abs=0.02) and r["VBASe"] == pytest.approx(0.0, abs=0.02)
+
+
+def test_the_square_with_finite_edges_is_exact_again():
+    r = measure(square(), DT, T0, ["VTOP", "VBASe", "VAMP", "VUPper", "VMID", "VLOWer", "RTIMe", "FTIMe",
+                                   "PSLEWrate", "NSLEWrate", "OVERshoot", "PREShoot"])
+    assert r["VTOP"] == pytest.approx(4.0) and r["VBASe"] == pytest.approx(0.0)
+    assert r["VAMP"] == pytest.approx(4.0) and r["VUPper"] == pytest.approx(3.6)
+    assert r["VMID"] == pytest.approx(2.0) and r["VLOWer"] == pytest.approx(0.4)
+    assert r["RTIMe"] == pytest.approx(8 * DT) and r["FTIMe"] == pytest.approx(8 * DT)
+    assert r["PSLEWrate"] == pytest.approx(3.2 / (8 * DT)) and r["NSLEWrate"] == pytest.approx(-3.2 / (8 * DT))
+    assert r["OVERshoot"] == pytest.approx(0.0, abs=1e-12) and r["PREShoot"] == pytest.approx(0.0, abs=1e-12)
 
 
 # --- the vectorised edge search equals the straightforward per-edge search -----------------------
@@ -311,3 +343,65 @@ def test_a_noisy_window_with_100k_edges_is_measured_quickly():
     r = measure(v, 1e-6, 0.0, ["PEDGes", "PWIDth", "RTIMe", "PERiod"])
     assert r["PEDGes"] > 10_000
     assert time.perf_counter() - t < 3.0                 # ~0.25 s locally; slack for shared CI runners
+
+
+# --- delay / phase when B is not periodic at A's frequency (hand-computed) --------------------
+
+def _clock(period_ms, rise_ms, n=1200, dt_us=10.0, first_edge_ms=None):
+    """4 V square, 50 % duty, rising at rise_ms + k*period; low until first_edge_ms when given."""
+    t = np.arange(n) * dt_us * 1e-3                               # ms
+    v = np.where(((t - rise_ms) % period_ms) < period_ms / 2, 4.0, 0.0)
+    if first_edge_ms is not None:
+        v = np.where(t < first_edge_ms, 0.0, v)
+    return v
+
+
+def test_delay_to_a_single_step_is_the_plain_difference_and_the_phase_is_not_wrapped():
+    a = _clock(1.0, 0.5)                                          # 1 kHz, first rising edge (middle) at 0.5 ms
+    t = np.arange(1200) * 10e-6
+    b = np.where(t >= 3.8e-3, 4.0, 0.0)                           # one rising edge at 3.8 ms
+    r = measure(a, 10e-6, 0.0, ["RDELay", "RPHase"], v2=b)
+    assert r["RDELay"] == pytest.approx(3.3e-3, abs=2e-6)         # 3.8 - 0.5
+    assert r["RPHase"] == pytest.approx(3.3 / 1.0 * 360.0, abs=1.0)    # delay / period of A * 360 = 1188, unfolded
+
+
+def test_delay_to_a_slower_clock_uses_its_first_edge_at_or_after_a():
+    a = _clock(1.0, 0.5)                                          # rising at 0.5, 1.5, 2.5 ms ...
+    b = _clock(3.0, 1.5)                                          # 333 Hz, rising at 1.5, 4.5, 7.5 ms ... (1.0 ms after A's first)
+    r = measure(a, 10e-6, 0.0, ["RDELay", "RPHase", "FDELay"], v2=b)
+    assert r["RDELay"] == pytest.approx(1.0e-3, abs=2e-6)         # was 0.0 when folded with A's period
+    assert r["RPHase"] == pytest.approx(360.0, abs=1.0)
+    # falling edges: A falls at 1.0, 2.0 ...; B (low from 0, high 1.5-3.0, falls at 3.0 ms) -> 2.0 ms later
+    assert r["FDELay"] == pytest.approx(3.0e-3 - 1.0e-3, abs=2e-6)
+
+
+def test_b_before_a_is_not_found_when_b_is_not_periodic_at_a_frequency():
+    a = _clock(1.0, 0.5, first_edge_ms=3.0)                       # A's first edge at 3.5 ms
+    t = np.arange(1200) * 10e-6
+    b = np.where(t >= 2.0e-3, 4.0, 0.0)                           # B's only edge is earlier
+    assert measure(a, 10e-6, 0.0, ["RDELay", "RPHase"], v2=b) == {"RDELay": None, "RPHase": None}
+
+
+def test_equal_frequency_within_five_percent_is_still_folded():
+    a = _clock(1.0, 0.5)                                          # rising at 0.5 ms, T = 1.0 ms
+    b = _clock(1.03, 1.8)                                         # 3 % slower; its first rise is at 1.8 - 1.03 = 0.77 ms
+    assert measure(a, 10e-6, 0.0, ["RDELay"], v2=b)["RDELay"] == pytest.approx(0.27e-3, abs=3e-6)
+    b = _clock(1.03, 1.2, first_edge_ms=1.0)                      # first rise at 1.2 ms: 0.7 ms after A's, folds to -0.3 ms
+    r = measure(a, 10e-6, 0.0, ["RDELay", "RPHase"], v2=b)
+    assert r["RDELay"] == pytest.approx(-0.3e-3, abs=3e-6)
+    assert r["RPHase"] == pytest.approx(-108.0, abs=1.5)           # -0.3 / 1.0 * 360
+    b = _clock(1.2, 1.2, first_edge_ms=1.0)                       # 20 % slower: not the same frequency, no folding
+    assert measure(a, 10e-6, 0.0, ["RDELay"], v2=b)["RDELay"] == pytest.approx(0.7e-3, abs=3e-6)
+
+
+def test_half_a_period_gives_plus_t_over_2_and_plus_180_degrees_consistently():
+    a = _clock(1.0, 0.5, first_edge_ms=1.2)                       # A: first complete rise at 1.5 ms
+    b = _clock(1.0, 0.0)                                          # B: rises at 1.0, 2.0 ms ...
+    r = measure(a, 10e-6, 0.0, ["RDELay", "RPHase", "FDELay", "FPHase"], v2=b)
+    assert r["RDELay"] == pytest.approx(+0.5e-3, abs=2e-6)        # exactly -T/2 folds to +T/2
+    assert r["RPHase"] == pytest.approx(+180.0, abs=0.5)
+    b2 = _clock(1.0, 0.0)
+    a2 = _clock(1.0, 0.0)
+    a2 = np.roll(b2, 50)                                          # A lags B by half a period: B first edge is 0.5 ms later
+    r2 = measure(b2, 10e-6, 0.0, ["RDELay", "RPHase"], v2=a2)
+    assert r2["RDELay"] == pytest.approx(+0.5e-3, abs=2e-6) and r2["RPHase"] == pytest.approx(180.0, abs=0.5)

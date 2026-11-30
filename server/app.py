@@ -218,12 +218,12 @@ async def rawview_from_dump(id: int | None = None):
 
 
 @app.get("/rawview/export.npz")
-async def rawview_export_npz(rev: int | None = None):
+async def rawview_export_npz(rev: int | None = None, tab: str | None = None):
     if not _rawview:
         return _err(503, "Not ready")
     if rev is not None and rev != _rawview.rev:
         return _err(409, "The open file changed; export again")
-    data = await _rawview.export_npz()
+    data = await _rawview.export_npz(_rawview.config_of(tab))
     if data is None:
         return _err(404, "No file open")
     mc = _rawview.current
@@ -234,8 +234,11 @@ async def rawview_export_npz(rev: int | None = None):
 
 @app.get("/rawview/export.csv")
 async def rawview_export_csv(t0: float | None = None, t1: float | None = None,
-                             rev: int | None = None, ch: str | None = None, vi: str | None = None):
-    """``ch`` = comma-separated channels (default: all), ``vi`` = "v,i" adds the p = v*i column."""
+                             rev: int | None = None, ch: str | None = None, vi: str | None = None,
+                             tab: str | None = None):
+    """Which channels and whether p = v*i is included: ``ch`` / ``vi`` ("v,i") when given, else the asking
+    tab's own selection (``tab`` = the id from its ``rawview_state``: visible lanes and V/I pair), else
+    every channel without p."""
     mc = _rawview.current if _rawview else None
     if mc is None:
         return _err(404, "No file open")
@@ -249,9 +252,10 @@ async def rawview_export_csv(t0: float | None = None, t1: float | None = None,
     if hi - lo + 1 > an.MAX_CSV_EXPORT:
         return _err(413, f"Window has {hi - lo + 1:,} samples; CSV export is limited to "
                          f"{an.MAX_CSV_EXPORT:,}. Narrow the window.")
+    cfg = _rawview.config_of(tab)
     try:
-        chans = [int(x) for x in ch.split(",") if x.strip()] if ch else None
-        pair = tuple(int(x) for x in vi.split(",")) if vi else None
+        chans = [int(x) for x in ch.split(",") if x.strip()] if ch else (list(cfg.visible) if cfg else None)
+        pair = tuple(int(x) for x in vi.split(",")) if vi else (cfg.pair if cfg else None)
         if pair is not None and (len(pair) != 2 or pair[0] == pair[1] or any(c not in mc.channels for c in pair)):
             raise ValueError
     except ValueError:

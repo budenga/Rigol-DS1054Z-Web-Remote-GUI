@@ -332,3 +332,43 @@ def test_save_raw_refusals_echo_the_request_id(client):
         ws.send_text(json.dumps({"type": "raw_save", "req": 77}))
         end = recv_until(ws, lambda m: m.get("type") == "raw_dump_end")["data"]
         assert end == {"ok": False, "req": 77}
+
+
+def test_csv_and_npz_exports_follow_the_asking_tabs_own_selection(client):
+    data = to_bytes(make())                                        # CH1, CH2, CH4 with the pair (1, 4)
+    with client.websocket_connect("/ws") as ws, client.websocket_connect("/ws") as other:
+        for w in (ws, other):
+            for _ in range(4):
+                w.receive_text()
+        client.post("/rawview/import", params={"name": "s.npz"}, content=data)
+        recv_until(ws, lambda m: m.get("type") == "rawview_meta")
+        st = recv_until(ws, lambda m: m.get("type") == "rawview_state")["data"]
+        tab = st["tab"]
+        assert tab and len(tab) >= 16
+        other_tab = recv_until(other, lambda m: m.get("type") == "rawview_state")["data"]["tab"]
+        assert other_tab != tab
+        rev = st["rev"]
+        t = {"t0": 0.0, "t1": 1e-4, "rev": rev}
+        # untouched tab: every channel it shows, with the pair it was given
+        assert client.get("/rawview/export.csv", params={**t, "tab": tab}).text.splitlines()[0] == "t_s,ch1_V,ch2_V,ch4_A,p_W"
+        ws.send_text(json.dumps({"type": "rawview_config", "visible": [2, 4], "v_ch": None, "i_ch": None}))
+        recv_until(ws, lambda m: m.get("type") == "rawview_state")
+        assert client.get("/rawview/export.csv", params={**t, "tab": tab}).text.splitlines()[0] == "t_s,ch2_V,ch4_V"
+        ws.send_text(json.dumps({"type": "rawview_config", "visible": [1, 2], "v_ch": 2, "i_ch": 1}))
+        recv_until(ws, lambda m: m.get("type") == "rawview_state")
+        assert client.get("/rawview/export.csv", params={**t, "tab": tab}).text.splitlines()[0] == "t_s,ch1_A,ch2_V,p_W"
+        # the other tab keeps its own: all channels with the file's pair
+        assert client.get("/rawview/export.csv", params={**t, "tab": other_tab}).text.splitlines()[0] == "t_s,ch1_V,ch2_V,ch4_A,p_W"
+        # an explicit query still wins, and an unknown tab falls back to every channel in volts
+        assert client.get("/rawview/export.csv", params={**t, "tab": tab, "ch": "4", "vi": "1,4"}).text.splitlines()[0] == "t_s,ch4_A,p_W"
+        assert client.get("/rawview/export.csv", params={**t, "tab": "nope"}).text.splitlines()[0] == "t_s,ch1_V,ch2_V,ch4_V"
+        # the .npz records the asking tab's pair (2 = V, 1 = I), the other tab's is the file's (1, 4)
+        mine = rf.load(client.get("/rawview/export.npz", params={"rev": rev, "tab": tab}).content, "a.npz")
+        assert (mine.v_ch, mine.i_ch) == (2, 1) and mine.ch_list == [1, 2, 4]
+        theirs = rf.load(client.get("/rawview/export.npz", params={"rev": rev, "tab": other_tab}).content, "b.npz")
+        assert (theirs.v_ch, theirs.i_ch) == (1, 4)
+        ws.send_text(json.dumps({"type": "rawview_config", "v_ch": None, "i_ch": None}))
+        recv_until(ws, lambda m: m.get("type") == "rawview_state")
+        none = rf.load(client.get("/rawview/export.npz", params={"rev": rev, "tab": tab}).content, "c.npz")
+        assert (none.v_ch, none.i_ch) == (None, None)
+        assert an.load_npz(io.BytesIO(client.get("/rawview/export.npz", params={"rev": rev, "tab": tab}).content)).n == 20_000

@@ -252,12 +252,13 @@ function _renderNote() {
     else {
         msg = 'Whole screen, at capture time.';
         const missing = _specsFor('scope').some((sp) => !(sp in _cap.scope)) && !_cap.pending;
+        if (_cap.partial) msg = 'Scope values were interrupted; capture again for the rest.';
+        else if (missing) msg = 'New scope items are read with the next capture.';
+        // the clipped explanation stays whatever else the note says: the cells stay amber
         const clipped = _cap.channels.filter((ch) => _clippedOf(ch) > 0 && _selected().some((s) => s.src === 'app' && !s.info.two));
         if (clipped.length) {
             msg += ` ⚠ Amber: ${clipped.map((ch) => `CH${ch} has ${_clippedOf(ch).toLocaleString('en-US')} clipped samples`).join(', ')}; app values ignore them.`;
         }
-        if (_cap.partial) msg = 'Scope values were interrupted; capture again for the rest.';
-        else if (missing) msg = 'New scope items are read with the next capture.';
     }
     _els.note.textContent = msg;
 }

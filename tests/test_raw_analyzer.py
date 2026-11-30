@@ -176,3 +176,24 @@ def test_info_and_stats_for_a_file_without_a_pair(tmp_path, capsys):
     assert " V" in ch4 and " A" not in ch4                                          # no pair: every channel in volts
     assert tool.main(["stats", str(p), "--vi", "1,4"]) == 0
     assert "P = v*i" in capsys.readouterr().out
+
+
+def test_the_exported_file_has_the_usual_mode_not_the_temp_files_0600(npz, tmp_path):
+    import os
+    import stat
+    old_mask = os.umask(0o022)
+    try:
+        new = tmp_path / "new.csv"
+        assert tool.main(["export", npz, "--out", str(new), "--max-points", "50"]) == 0
+        assert stat.S_IMODE(new.stat().st_mode) == 0o644                      # 0666 & ~022
+        existing = tmp_path / "old.csv"
+        existing.write_text("x\n")
+        os.chmod(existing, 0o664)
+        assert tool.main(["export", npz, "--out", str(existing), "--max-points", "50"]) == 0
+        assert stat.S_IMODE(existing.stat().st_mode) == 0o664                 # the replaced file's mode is kept
+        os.umask(0o077)
+        private = tmp_path / "private.csv"
+        assert tool.main(["export", npz, "--out", str(private), "--max-points", "50"]) == 0
+        assert stat.S_IMODE(private.stat().st_mode) == 0o600
+    finally:
+        os.umask(old_mask)

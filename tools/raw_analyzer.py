@@ -19,6 +19,7 @@ import json
 import math
 import os
 import re
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -31,6 +32,12 @@ from rigol import analysis as an  # noqa: E402
 from rigol import rawfile as rf  # noqa: E402
 
 _UNITS = {"s": 1.0, "ms": 1e-3, "us": 1e-6, "µs": 1e-6, "ns": 1e-9}
+
+
+def _umask() -> int:
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
 
 
 class CliError(Exception):
@@ -183,6 +190,9 @@ def cmd_export(args) -> int:
                 for chunk in rf.export_csv_iter(mc, t0, t1, chans, pair, step=step, force=args.force):
                     tmp.write(chunk)
                     rows += chunk.count("\n")
+            # NamedTemporaryFile is 0600: give the result the mode of the file it replaces, or the
+            # usual 0666 & ~umask for a new one
+            os.chmod(tmp.name, stat.S_IMODE(out.stat().st_mode) if out.exists() else 0o666 & ~_umask())
             os.replace(tmp.name, out)
         except BaseException:
             Path(tmp.name).unlink(missing_ok=True)

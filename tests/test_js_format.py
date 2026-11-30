@@ -17,6 +17,7 @@ def run_js(body: str):
             "globalThis.window = { addEventListener() {} };\n"
             f"const {{ formatMilli, formatSI }} = await import({json.dumps((STATIC / 'analysis/format.js').as_uri())});\n"
             f"const {{ formatMeasurement, unitFor, formatSquared }} = await import({json.dumps((STATIC / 'meas_catalog.js').as_uri())});\n"
+            f"const {{ describeEntry }} = await import({json.dumps((STATIC / 'analysis/params.js').as_uri())});\n"
             f"console.log(JSON.stringify({body}));")
     r = subprocess.run([node, "--input-type=module", "-e", code], capture_output=True, text=True, cwd=STATIC)
     assert r.returncode == 0, r.stderr
@@ -47,3 +48,11 @@ def test_squared_units_take_no_si_prefix():
     assert got == ["2.50e-3 V²", "2.50 V²", "0 V²", "12.3 A²", "4.50e6 V²", "0.0123 V²",
                    "1.23e3 V²", "-3.20e-5 A²", "2.00e-6 V²"]
     assert not any("mV²" in t or "µV²" in t or "kV²" in t for t in got)
+
+
+def test_power_analysis_scope_parameters_use_the_same_squared_formatter():
+    got = run_js("[describeEntry({id: 'VARIance,CHAN1', kind: 'scope'}, null, {'VARIance,CHAN1': 2.5e-3}).text, "
+                 "describeEntry({id: 'VARIance,CHAN1', kind: 'scope'}, null, {'VARIance,CHAN1': 4.5}).text, "
+                 "describeEntry({id: 'VARIance,CHAN1', kind: 'scope'}, null, {'VARIance,CHAN1': null}).text, "
+                 "describeEntry({id: 'VPP,CHAN1', kind: 'scope'}, null, {'VPP,CHAN1': 2.5e-3}).text]")
+    assert got == ["2.50e-3 V²", "4.50 V²", "n/a", "2.500 mV"]

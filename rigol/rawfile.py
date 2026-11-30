@@ -120,38 +120,26 @@ def load(data: bytes | str, name: str = "") -> MultiCapture:
     raise RawFileError("Unsupported file type; use .npz or .csv")
 
 
+def _checked(fn, *args):
+    """Run an ``analysis.check_*`` helper; its AnalysisError becomes this module's RawFileError."""
+    try:
+        return fn(*args)
+    except RawFileError:
+        raise
+    except an.AnalysisError as exc:
+        raise RawFileError(str(exc)) from None
+
+
 def _num(x, what: str) -> float:
-    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
-        raise RawFileError(f"{what} must be a finite number")
-    return float(x)
+    return _checked(an.check_number, x, what)
 
 
 def _preamble(d, ch: int) -> WaveformPreamble:
-    if not isinstance(d, dict):
-        raise RawFileError(f"The preamble of CH{ch} is not an object")
-    try:
-        p = WaveformPreamble(**d)
-    except TypeError as exc:
-        raise RawFileError(f"Malformed preamble for CH{ch}: {exc}") from exc
-    for name in ("xinc", "xorig", "yinc", "yorig"):
-        _num(getattr(p, name), f"{name} of CH{ch}")
-    for name in ("fmt", "typ", "points", "count", "xref", "yref"):
-        _num(getattr(p, name), f"{name} of CH{ch}")
-    return p
+    return _checked(an.check_preamble, d, ch)
 
 
 def _array(z, name: str, kind: str) -> np.ndarray:
-    """A 1-D array of the right kind (``raw``: unsigned bytes, ``float``: floats)."""
-    a = z[name]
-    if not isinstance(a, np.ndarray) or a.ndim != 1:
-        raise RawFileError(f"{name} must be a one-dimensional array")
-    if kind == "raw":
-        if a.dtype != np.uint8:
-            raise RawFileError(f"{name} must hold bytes (uint8), not {a.dtype}")
-        return a
-    if a.dtype.kind != "f":
-        raise RawFileError(f"{name} must hold floats, not {a.dtype}")
-    return a.astype(np.float32, copy=False)
+    return _checked(an.check_array, z, name, kind)
 
 
 def _channel_number(key) -> int:
@@ -261,12 +249,14 @@ def _from_csv(text: str, name: str) -> MultiCapture:
 # Saving
 # ---------------------------------------------------------------------------
 
-def save_npz(mc: MultiCapture, f) -> None:
+def save_npz(mc: MultiCapture, f, pair="auto") -> None:
     """Same layout as Scope -> Save RAW (``raw_ch<n>`` + preambles), so ``analysis.load_npz``
     opens it (as the saved V/I pair, or the first two channels when none was chosen). Files
     without raw bytes store ``float_ch<n>`` plus ``v``/``i``."""
     chs = mc.ch_list
-    pair = _valid_pair(chs, mc.v_ch, mc.i_ch)
+    if pair == "auto":                                   # the pair the capture carries; or give the viewer's own (or None)
+        pair = (mc.v_ch, mc.i_ch)
+    pair = _valid_pair(chs, *pair) if pair else (None, None)
     pair = pair if pair[0] is not None else None
     v_ch, i_ch = pair if pair else (chs[0], chs[1] if len(chs) > 1 else chs[0])
     meta: dict = {

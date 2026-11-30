@@ -31,6 +31,7 @@ let colors = null;
 let meta = null;                      // rawview_meta of the open file
 let rs = { has_file: false, rev: 0, v_ch: null, i_ch: null, visible: [], meas: [], i_threshold: 1, last_dump_id: null };
 let stats = null;
+let tabId = null;                    // this tab's id on the server: HTTP exports use its lanes and V/I pair
 let reqW = 0;
 let reqV = 0;
 let cfg = null;                       // {defaultSource, sel: {ITEM: {src, a, b}}} (picker format; always app)
@@ -157,6 +158,7 @@ function _onMeta(m) {
 function _onState(s) {
     const old = rs;
     rs = s;
+    if (s.tab) tabId = s.tab;
     if (document.activeElement !== els.ithr) els.ithr.value = String(s.i_threshold);
     const lanesChanged = JSON.stringify([old.visible, old.v_ch, old.i_ch]) !== JSON.stringify([s.visible, s.v_ch, s.i_ch]);
     if (meta && s.has_file) {
@@ -378,11 +380,11 @@ function _bindUnderBar() {
     $('rv-png').addEventListener('click', guard(png(false)));
     $('rv-png-print').addEventListener('click', guard(png(true)));
     $('rv-csv').addEventListener('click', guard(async () => {
-        const r = await fetchOk(`/rawview/export.csv?t0=${encodeURIComponent(plot.win.a)}&t1=${encodeURIComponent(plot.win.b)}&rev=${meta.rev}`);
+        const r = await fetchOk(`/rawview/export.csv?t0=${encodeURIComponent(plot.win.a)}&t1=${encodeURIComponent(plot.win.b)}&rev=${meta.rev}&tab=${encodeURIComponent(tabId || '')}`);
         downloadBlob(await r.blob(), `DS1054Z_rawview_${stamp()}.csv`);
     }));
     $('rv-npz').addEventListener('click', guard(async () => {
-        const r = await fetchOk(`/rawview/export.npz?rev=${meta.rev}`);
+        const r = await fetchOk(`/rawview/export.npz?rev=${meta.rev}&tab=${encodeURIComponent(tabId || '')}`);
         downloadBlob(await r.blob(), `DS1054Z_raw_${stamp()}.npz`);
     }));
 }

@@ -71,6 +71,7 @@ export function initScreenshot() {
 
 let _rawBusy = false;
 let _rawReq = null;                   // id of the Save RAW this tab started; other tabs' reads are not ours
+let _reconnected = false;             // the socket just reopened: the next acq_state tells if our read is still running
 let _acq = null;
 
 function _initSaveRaw() {
@@ -95,13 +96,19 @@ function _initSaveRaw() {
     });
     on('acq_state', (s) => {
         _acq = s;
+        if (_reconnected) {                // the first state after a reconnect says whether our read is still running
+            _reconnected = false;
+            if (_rawBusy && !s.busy_raw) {
+                _rawBusy = false;
+                _rawReq = null;
+                box.hidden = true;
+                toast('The RAW read ended while the connection was down. If it finished, open it with "Open last Save RAW" in the RAW viewer.', 'warn', 12000);
+            }
+        }
         _renderRawButton(btn);
     });
-    on('ws_open', () => {                 // a restarted server forgot our read: never stay disabled
-        _rawBusy = false;
-        _rawReq = null;
-        box.hidden = true;
-        _renderRawButton(btn);
+    on('ws_open', () => {                 // keep our request id: a read still running will report to it
+        _reconnected = true;
     });
     on('raw_dump_end', (d) => {           // refused, failed or cancelled: no file follows
         if (d.req !== _rawReq) return;

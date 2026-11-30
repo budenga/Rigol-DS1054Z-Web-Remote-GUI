@@ -483,6 +483,41 @@ def save_npz(cap: AnalysisCapture, path_or_file, channels: dict | None = None, p
     np.savez_compressed(path_or_file, meta_json=np.array(json.dumps(meta, allow_nan=True)), **arrays)
 
 
+# --- validation shared by the Power analysis and RAW viewer .npz loaders ----------------------
+
+def check_number(x, what: str) -> float:
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+        raise AnalysisError(f"{what} must be a finite number")
+    return float(x)
+
+
+def check_preamble(d, ch) -> WaveformPreamble:
+    """A ``WaveformPreamble`` from the .npz metadata; every field must be a finite number."""
+    if not isinstance(d, dict):
+        raise AnalysisError(f"The preamble of CH{ch} is not an object")
+    try:
+        p = WaveformPreamble(**d)
+    except TypeError as exc:
+        raise AnalysisError(f"Malformed preamble for CH{ch}: {exc}") from exc
+    for name in ("xinc", "xorig", "yinc", "yorig", "fmt", "typ", "points", "count", "xref", "yref"):
+        check_number(getattr(p, name), f"{name} of CH{ch}")
+    return p
+
+
+def check_array(z, name: str, kind: str) -> np.ndarray:
+    """A 1-D array of the right kind from an opened .npz: ``raw`` = uint8 bytes, ``float`` = floats."""
+    a = z[name]
+    if not isinstance(a, np.ndarray) or a.ndim != 1:
+        raise AnalysisError(f"{name} must be a one-dimensional array")
+    if kind == "raw":
+        if a.dtype != np.uint8:
+            raise AnalysisError(f"{name} must hold bytes (uint8), not {a.dtype}")
+        return a
+    if a.dtype.kind != "f":
+        raise AnalysisError(f"{name} must hold floats, not {a.dtype}")
+    return a.astype(np.float32, copy=False)
+
+
 def check_npz_size(path_or_file) -> None:
     """Refuse an .npz whose arrays would unpack to more than ``MAX_NPZ_UNPACKED`` bytes (a few KB of
     compressed zeros can claim gigabytes). Reads only the zip directory. Raises ``AnalysisError``."""
@@ -521,22 +556,22 @@ def load_npz(path_or_file) -> AnalysisCapture:
             vk, ik = ("raw_v", "raw_i") if {"raw_v", "raw_i"} <= names else (
                 f"raw_ch{meta.get('v_ch')}", f"raw_ch{meta.get('i_ch')}")   # saved with channels=
             if {vk, ik} <= names and "pre_v" in meta:
-                pv = WaveformPreamble(**meta["pre_v"])
-                pi_ = WaveformPreamble(**meta["pre_i"])
-                raw_v = np.asarray(z[vk], dtype=np.uint8)
-                raw_i = np.asarray(z[ik], dtype=np.uint8)
+                pv = check_preamble(meta["pre_v"], "V")
+                pi_ = check_preamble(meta["pre_i"], "I")
+                raw_v = check_array(z, vk, "raw")
+                raw_i = check_array(z, ik, "raw")
                 cap = _build(meta["id"], meta["ts"], "npz", meta["v_ch"], meta["i_ch"],
                              meta["t0"], meta["dt"], raw_v, raw_i, pv, pi_,
                              meta.get("scope_params"), meta.get("meta"))
             elif {"v", "i"} <= names:
                 cap = from_arrays(meta["id"], meta["ts"], "npz", meta["v_ch"], meta["i_ch"],
-                                  meta["t0"], meta["dt"], z["v"], z["i"],
+                                  meta["t0"], meta["dt"], check_array(z, "v", "float"), check_array(z, "i", "float"),
                                   meta.get("scope_params"), meta.get("meta"))
             else:
                 raise AnalysisError("The .npz has neither raw_v/raw_i nor v/i arrays")
         except KeyError as exc:
             raise AnalysisError(f"The .npz is missing field {exc}") from exc
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, AttributeError) as exc:
             raise AnalysisError(f"Malformed data in .npz: {exc}") from exc
     if cap.n < 2 or not (cap.dt > 0) or not math.isfinite(cap.dt) or not math.isfinite(cap.t0):
         raise AnalysisError("The .npz has no usable samples (n < 2, dt <= 0, or a non-finite time base)")

@@ -358,3 +358,40 @@ def test_p_rms_is_rms_of_instantaneous_power():
     s = an.window_stats(cap, *full(cap))
     assert s["p_avg"] == pytest.approx(50.0)
     assert s["p_rms"] == pytest.approx(100.0 / np.sqrt(2))
+
+
+def _npz_bytes(meta_changes=None, **arrays):
+    rng = np.random.default_rng(1)
+    raw_v = rng.integers(1, 255, 50, dtype=np.uint8)
+    raw_i = rng.integers(1, 255, 50, dtype=np.uint8)
+    cap = an._build(1, 1.0, "raw", 1, 4, 0.0, 1e-3, raw_v, raw_i, pre(0.2, 0, 125), pre(0.1, 0, 125), {}, {})
+    buf = io.BytesIO()
+    an.save_npz(cap, buf)
+    z = np.load(io.BytesIO(buf.getvalue()))
+    meta = json.loads(str(z["meta_json"]))
+    meta.update(meta_changes or {})
+    base = {"raw_v": z["raw_v"], "raw_i": z["raw_i"]}
+    base.update(arrays)
+    out = io.BytesIO()
+    np.savez(out, meta_json=np.array(json.dumps(meta)), **base)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("what,payload,match", [
+    ("nan yinc", lambda: _npz_bytes({"pre_v": {**json.loads(str(np.load(io.BytesIO(_npz_bytes()))["meta_json"]))["pre_v"], "yinc": float("nan")}}), "finite number"),
+    ("text yorig", lambda: _npz_bytes({"pre_i": {**json.loads(str(np.load(io.BytesIO(_npz_bytes()))["meta_json"]))["pre_i"], "yorig": "x"}}), "finite number"),
+    ("preamble missing fields", lambda: _npz_bytes({"pre_v": {"fmt": 0}}), "Malformed preamble"),
+    ("float64 raw", lambda: _npz_bytes(raw_v=np.zeros(50)), "uint8"),
+    ("2-d raw", lambda: _npz_bytes(raw_i=np.zeros((5, 10), np.uint8)), "one-dimensional"),
+    ("0-d raw", lambda: _npz_bytes(raw_v=np.array(3, np.uint8)), "one-dimensional"),
+    ("dt infinite", lambda: _npz_bytes({"dt": float("inf")}), "time base|finite"),
+    ("t0 nan", lambda: _npz_bytes({"t0": float("nan")}), "time base|finite"),
+])
+def test_power_analysis_npz_import_validates_like_the_raw_viewer(what, payload, match):
+    with pytest.raises(an.AnalysisError, match=match):
+        an.load_npz(io.BytesIO(payload()))
+
+
+def test_a_valid_npz_still_loads_after_the_stricter_checks():
+    cap = an.load_npz(io.BytesIO(_npz_bytes()))
+    assert cap.n == 50 and cap.v.shape == (50,) and cap.i.shape == (50,)
