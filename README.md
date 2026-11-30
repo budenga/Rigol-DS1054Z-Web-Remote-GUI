@@ -12,6 +12,7 @@ Remote control GUI for the Rigol DS1054Z oscilloscope (and DS1000Z/MSO1000Z seri
   - **Measurement picker** — any of the DS1054Z's 37 measurements (voltage, time, count, delay/phase, rate and area), per displayed channel. Each item is computed by the **app** from the captured points (instant, the default) or read from the **scope** (`:MEAS:ITEM?`, the exact Rigol value, about 0.41 s per item and channel on fw 00.04.04.SP4). The panel shows the cost of the scope-sourced selection ("N scope queries ≈ X s per capture").
   - **Save RAW (.npz)** — the full internal memory of every enabled channel of the stopped scope (see [Saving and analysing RAW data](#saving-and-analysing-raw-data)).
   - **Save Canvas** — the plot plus the capture's settings and a table of the measurements on screen.
+- **RAW viewer** — a third view for any saved `.npz` with every channel: one lane per channel (plus P = v·i), A/B cursors, statistics, power block, gated measurements, PNG / CSV / `.npz` export; also `tools/raw_analyzer.py` for scripts
 - **Power analysis view** — V, I and P = v·i in three lanes on a shared time axis, draggable t0–t1 window, average and RMS V / I, average power (and Prms), energy (J, mWh), charge (mAh), pulse statistics, a parameter picker that mixes computed values and scope `:MEAS:ITEM?` values, PNG / CSV / `.npz` export
 - **RAW memory read** — reads the scope's internal memory (6 k … 12 M points) in 250 000-point chunks so averages and energy use millions of samples instead of the 1200 screen points
 - **Light / dark / system themes**
@@ -107,7 +108,7 @@ The file holds `meta_json` and one `raw_ch<n>` array per channel:
 - `meta_json` — JSON text: `n` (points), `dt` and `t0` (sample interval and time of the first sample, s), `v_ch` / `i_ch` (the pair the Power analysis view opens), and `channels`, the RAW preamble of each channel (`yinc`, `yorig`, `yref`, …).
 - `raw_ch<n>` — `uint8` samples straight from the scope; raw `0` and `255` mean the ADC clipped.
 
-Open it in **Power analysis → Open…** (V and I pair), or read it from Python:
+Open it in the **RAW viewer** (every channel; see below), in **Power analysis → Open…** (the V and I pair), or read it from Python:
 
 ```python
 import json, numpy as np
@@ -119,6 +120,32 @@ v = (raw - p["yorig"] - p["yref"]) * p["yinc"]              # volts
 v[(z["raw_ch1"] == 0) | (z["raw_ch1"] == 255)] = np.nan     # clipped samples
 t = meta["t0"] + np.arange(meta["n"]) * meta["dt"]         # seconds
 ```
+
+### RAW viewer
+
+The third view, **RAW viewer**, opens any `.npz` saved by the app (Scope → Save RAW, Power analysis → Save .npz, `ds1054z-cli.py raw-data`) with **every channel in the file**, or the app's 1200-point CSV export (*Save Data (CSV)*). It is separate from Power analysis: opening a file here never changes the Power analysis capture, and captures keep working while a file is open.
+
+![RAW viewer with three channels and the P lane](screenshots/raw-viewer.png)
+
+- **Open…** loads a file; after **Save RAW** in the Scope view the toast offers **Open in RAW viewer** (no upload: the server hands over its last read), and **Open last Save RAW** does the same later.
+- One lane per channel (toggle the CH chips), plus a **P = v·i** lane once you choose a voltage and a current channel (`V: CH1 · I: CH4`, or none). Same interactions as Power analysis: A/B cursors, wheel zoom around the pointer, drag to pan, `[` `]` (Shift = 10 px), `Tab`, `A`, `Z`, t0/t1 fields. Lanes are drawn from min/max envelopes, so a one-sample spike survives at any zoom.
+- Results for the A–B window: per channel min, max, peak-to-peak, mean, RMS and clipped samples; the power block of the Power analysis view (Vavg, Iavg, Pavg, Irms, Ppeak, energy, charge) when V and I are chosen; and **Measurements…**, the same 37 items as the Scope view but always computed by the app **on the A–B window** (the scope can only measure its whole screen). Windows above 4 M samples ask you to narrow them for measurements.
+- **PNG** and **PNG (print)** (light colours) include a header (file, date, channels, points, Δt, window) and the results table below the plot; **CSV** writes the window of the visible channels (refused above 2 M rows); **Save .npz** writes all channels, bit-exact, in the layout above.
+- Memory: volts are computed per visible channel (4 bytes per sample) and released when a channel is hidden. A 4-channel × 24 M-point file is about 400 MB of volts if every channel is visible, so hide channels you do not need.
+
+### Command-line analyser
+
+`tools/raw_analyzer.py` works on the same files without a browser, using the same code (`rigol/rawfile.py`), so the numbers equal the RAW viewer's:
+
+```bash
+python3.11 tools/raw_analyzer.py info DS1054Z_raw_20261130_151540.npz
+python3.11 tools/raw_analyzer.py stats DS1054Z_raw_20261130_151540.npz --t0=100ms --t1=250ms --ch 1,4 --json
+python3.11 tools/raw_analyzer.py export DS1054Z_raw_20261130_151540.npz --out pulse.csv --t0=1.0 --t1=1.2
+python3.11 tools/raw_analyzer.py export DS1054Z_raw_20261130_151540.npz --out overview.csv --max-points 20000
+python3.11 tools/raw_analyzer.py plot DS1054Z_raw_20261130_151540.npz --out overview.png   # needs matplotlib
+```
+
+Times are seconds or carry a unit (`250ms`, `1.5us`); write negative values as `--t0=-100ms`. `export` refuses more than 2 M rows unless you decimate (`--every N`, `--max-points N`) or pass `--force`. Errors are one line and exit code 2.
 
 ## Debug logging
 
@@ -197,6 +224,7 @@ python3.11 -m pytest          # analysis golden values, RAW chunking, acquisitio
 Rigol_DS1054Z/
 ├── run.py                  # Web server entry (auto-discover, IP, or --fake)
 ├── ds1054z-cli.py          # CLI (incl. raw-data), SCPI shell, discovery
+├── tools/raw_analyzer.py   # offline analyser for saved .npz files (info, stats, export, plot)
 ├── launch.command          # macOS double-click launcher
 ├── requirements*.txt       # runtime (fastapi, uvicorn, numpy) / dev (pytest, httpx)
 ├── Docs/                   # your local copies of Rigol's manuals (PDFs are git-ignored)
@@ -212,6 +240,7 @@ Rigol_DS1054Z/
 │   ├── raw_reader.py       # chunked RAW memory read
 │   ├── logsetup.py         # console + --debug rotating file logging
 │   ├── analysis.py         # window stats, envelope, npz/csv I/O (numpy)
+│   ├── rawfile.py          # multi-channel files for the RAW viewer and the CLI analyser (numpy)
 │   ├── measure.py          # the 37 scope measurements computed from the captured points (numpy)
 │   ├── capture.py          # ScreenCapture container
 │   ├── fake_scope.py       # hardware-free SCPI server (run.py --fake)
@@ -222,12 +251,14 @@ Rigol_DS1054Z/
 │   ├── app.py              # FastAPI routes, lifespan, analysis import/export
 │   ├── ws_handler.py       # per-socket receive/command/analysis tasks
 │   ├── hub.py              # client registry + broadcast
-│   └── analysis_service.py # shared current analysis capture
+│   ├── analysis_service.py # shared current analysis capture
+│   └── rawview_service.py  # the RAW viewer's open file
 │
 └── static/                 # browser frontend
     ├── index.html  style.css (theme tokens)  app.js  bus.js  theme.js  toast.js  popover.js
     ├── renderer.js layout.js cursors.js controls.js screenshot.js acquisition.js paramsync.js
     ├── measurements.js meas_catalog.js meas_picker.js canvas_export.js   # measurement panel, picker, Save Canvas
+    ├── rawview/            # view.js results.js (the RAW viewer)
     └── analysis/           # view.js plot.js results.js params.js format.js export.js (dev.js with ?dev=1)
 ```
 

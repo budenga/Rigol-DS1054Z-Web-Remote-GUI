@@ -12,7 +12,12 @@ All notable changes to this project are listed here. Versions follow [Semantic V
 - Loading bar for scope measurements still being read (panel, status pill, Power analysis results); `?dev=1` worst-case demos for the panel.
 - Fake scope: `meas_delay_s` (0.4 s per `:MEAS:ITEM?` with `run.py --fake`), `:MEAS:ITEM?` answered for all 37 items.
 
+- **RAW viewer**: a third view for any `.npz` saved by the app (and the app's CSV export) with every channel — lane per channel plus P = v·i, A/B cursors, per-channel statistics, the power block, the 37 measurements computed by the app on the A–B window, PNG / PNG (print) / CSV / `.npz` export. *Save RAW* offers **Open in RAW viewer**.
+- `tools/raw_analyzer.py`: `info`, `stats`, `export` and `plot` for saved files, without a browser.
+- Toasts can carry an action button.
+
 ### Changed
+- The latest-only window/view request worker and the envelope bucketing are shared by Power analysis and the RAW viewer; `plot.js` takes its lanes as a parameter (Power analysis looks the same).
 - README screenshots are light-theme only and cover the new Scope view features; new README section on saving and analysing RAW data.
 - A Single/Repeat capture is now shown as soon as its waveforms are read (about 1 s after the stop); scope measurements arrive afterwards in `capture_params` instead of delaying the image by ~0.4 s per item (about 10 s with the 18 default queries). Repeat re-arms only after they are read.
 - Measurements default to the **app**: a fresh install sends no `:MEAS:ITEM?` at all. Existing users keep their six items (Freq, Period, Vpp, Vrms, Vmax, Vmin) but now computed by the app; switch the default source to *Scope* in the picker to get the scope's own values back.

@@ -162,6 +162,8 @@ function _onState(s) {
             plot.setLanes(_lanes());
             flushWindow(plot.win.a, plot.win.b);
             requestView();
+        } else if (JSON.stringify(old.meas) !== JSON.stringify(s.meas)) {
+            flushWindow(plot.win.a, plot.win.b);               // new measurement specs: measure the window again
         }
     }
     els.openLast.hidden = s.last_dump_id == null;

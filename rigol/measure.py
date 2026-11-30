@@ -218,19 +218,45 @@ class _Signal:
             state[self.fin & (v <= lo)] = -1
         idx = np.flatnonzero(state != 0)
         s = state[idx]
+        cs = np.flatnonzero(s[1:] != s[:-1])
+        if not cs.size:
+            return [], [], []
+        A = idx[cs].astype(np.int64)                    # last sample of the old state
+        B = idx[cs + 1].astype(np.int64)                # first sample of the new state
+        is_rise = s[cs] == -1
+        # Fast path, vectorised (a noisy 12 M point window can hold tens of thousands of edges):
+        # between A and B every sample lies strictly between the thresholds, so the outer
+        # crossings sit next to A and B and a one-sample jump has all three in one step.
+        tl, tm, tu = (np.full(cs.size, np.nan) for _ in range(3))
+
+        def interp(level, i0, i1, ok):
+            x0, x1 = v[i0], v[i1]
+            with np.errstate(invalid="ignore", divide="ignore"):
+                good = ok & np.isfinite(x0) & np.isfinite(x1) & (x1 != x0)
+                frac = (level - x0) / (x1 - x0)
+            good &= (frac >= -1e-9) & (frac <= 1 + 1e-9)
+            return np.where(good, self.t0 + (i0 + frac) * self.dt, np.nan)
+
+        first = np.minimum(A + 1, v.size - 1)
+        last = np.maximum(B - 1, 0)
+        jump = B - A == 1
+        # lower / upper crossing: rising edges leave `lo` next to A and reach `up` next to B (falling: swapped)
+        tl = np.where(is_rise, interp(lo, A, first, ~jump | is_rise), interp(lo, last, B, ~jump | ~is_rise))
+        tu = np.where(is_rise, interp(up, last, B, ~jump | is_rise), interp(up, A, first, ~jump | ~is_rise))
+        tm = np.where(jump, np.where(is_rise, interp(mid, A, B, jump), interp(mid, A, B, jump)), np.nan)
         rising: list[tuple] = []
         falling: list[tuple] = []
         order: list[str] = []
-        for c in np.flatnonzero(s[1:] != s[:-1]):
-            a, b = int(idx[c]), int(idx[c + 1])
-            if s[c] == -1:                              # low -> high
-                rising.append((self._cross(lo, a, b, True), self._cross(mid, a, b, True),
-                               self._cross(up, a, b, True)))
-                order.append("r")
-            else:                                       # high -> low
-                falling.append((self._cross(lo, a, b, False), self._cross(mid, a, b, False),
-                                self._cross(up, a, b, False)))
-                order.append("f")
+        for k in range(cs.size):
+            a, b = int(A[k]), int(B[k])
+            rise = bool(is_rise[k])
+            lv = (lo, mid, up)
+            fast = (tl[k], tm[k], tu[k])
+            times = []
+            for level, t in zip(lv, fast):
+                times.append(float(t) if np.isfinite(t) else self._cross(level, a, b, rise))
+            (rising if rise else falling).append(tuple(times))
+            order.append("r" if rise else "f")
         return rising, falling, order
 
     def _mids(self, kind: int) -> list[float]:

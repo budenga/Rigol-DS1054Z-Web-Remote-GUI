@@ -111,7 +111,9 @@ export function pngBlocks({ meta, stats, rs, cfg, win }) {
     const chRows = channelRows(stats, rs);
     const pw = powerRows(stats?.power);
     const mrows = measRows(stats, cfg, rs, meta.channels);
-    const bottom = 10 + LINE * (1 + chRows.length) + (pw.length ? LINE + 4 : 0)
+    const pwLines = [];
+    for (let k = 0; k < pw.length; k += 5) pwLines.push(pw.slice(k, k + 5));
+    const bottom = 10 + LINE * (1 + chRows.length) + (pwLines.length ? LINE * pwLines.length + 4 : 0)
         + (mrows.length ? LINE * (1 + mrows.length) + 6 : 0) + 8;
 
     const drawTop = (ctx, w, y, c) => {
@@ -146,12 +148,15 @@ export function pngBlocks({ meta, stats, rs, cfg, win }) {
             ctx.fillText(r.clipped == null ? '—' : formatInt(r.clipped), col0 + 60 + 6 * colW, y + LINE / 2);
             y += LINE;
         }
-        if (pw.length) {
+        if (pwLines.length) {
             y += 4;
             ctx.textAlign = 'left';
             ctx.fillStyle = c['text-bright'];
-            ctx.fillText(`P = v·i (CH${rs.v_ch}, CH${rs.i_ch}):  ` + pw.map((r) => `${r.label} ${r.text}`).join(' · '), col0, y + LINE / 2);
-            y += LINE;
+            pwLines.forEach((row, k) => {
+                const prefix = k === 0 ? `P = v·i (CH${rs.v_ch}, CH${rs.i_ch}):  ` : '    ';
+                ctx.fillText(prefix + row.map((r) => `${r.label} ${r.text}`).join(' · '), col0, y + LINE / 2);
+                y += LINE;
+            });
         }
         if (mrows.length) {
             y += 6;
