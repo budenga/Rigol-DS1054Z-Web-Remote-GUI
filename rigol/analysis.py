@@ -449,10 +449,14 @@ def save_npz(cap: AnalysisCapture, path_or_file, channels: dict | None = None) -
     }
     arrays: dict = {}
     if cap.raw_v is not None and cap.raw_i is not None and cap.pre_v and cap.pre_i:
-        arrays["raw_v"] = cap.raw_v
-        arrays["raw_i"] = cap.raw_i
         meta["pre_v"] = _pre_to_dict(cap.pre_v)
         meta["pre_i"] = _pre_to_dict(cap.pre_i)
+        # V and I that are also stored as raw_ch<n> are not written twice (they would double the file)
+        shared = bool(channels) and channels.get(cap.v_ch, (None,))[0] is cap.raw_v \
+            and channels.get(cap.i_ch, (None,))[0] is cap.raw_i
+        if not shared:
+            arrays["raw_v"] = cap.raw_v
+            arrays["raw_i"] = cap.raw_i
     else:
         arrays["v"] = cap.v
         arrays["i"] = cap.i
@@ -482,11 +486,13 @@ def load_npz(path_or_file) -> AnalysisCapture:
                 f"Unsupported .npz version {meta.get('version') if isinstance(meta, dict) else '?'}"
             )
         try:
-            if {"raw_v", "raw_i"} <= names:
+            vk, ik = ("raw_v", "raw_i") if {"raw_v", "raw_i"} <= names else (
+                f"raw_ch{meta.get('v_ch')}", f"raw_ch{meta.get('i_ch')}")   # saved with channels=
+            if {vk, ik} <= names and "pre_v" in meta:
                 pv = WaveformPreamble(**meta["pre_v"])
                 pi_ = WaveformPreamble(**meta["pre_i"])
-                raw_v = np.asarray(z["raw_v"], dtype=np.uint8)
-                raw_i = np.asarray(z["raw_i"], dtype=np.uint8)
+                raw_v = np.asarray(z[vk], dtype=np.uint8)
+                raw_i = np.asarray(z[ik], dtype=np.uint8)
                 cap = _build(meta["id"], meta["ts"], "npz", meta["v_ch"], meta["i_ch"],
                              meta["t0"], meta["dt"], raw_v, raw_i, pv, pi_,
                              meta.get("scope_params"), meta.get("meta"))

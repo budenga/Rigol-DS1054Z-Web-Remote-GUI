@@ -1,6 +1,7 @@
 """Analysis engine tests. Golden values come from a real 24 V capture (tests/fixtures)."""
 
 import io
+import json
 import math
 from pathlib import Path
 
@@ -205,6 +206,27 @@ def test_npz_round_trip_bit_exact(tmp_path):
     assert (back.t0, back.dt, back.n, back.v_ch, back.i_ch) == (-0.5, 2e-6, 5000, 1, 4)
     assert back.scope_params == {"VAVG,CHAN1": 22.7, "X": None}
     assert back.v_clip == cap.v_clip and back.i_clip == cap.i_clip
+
+
+def test_npz_with_all_channels_round_trip_and_no_duplicate_v_i(tmp_path):
+    rng = np.random.default_rng(5)
+    raws = {c: rng.integers(0, 256, 3000, dtype=np.uint8) for c in (1, 2, 4)}
+    pres = {1: pre(0.2, -100, 125), 2: pre(0.1, 0, 125), 4: pre(0.5, -50, 125)}
+    cap = an._build(3, 50.0, "raw", 1, 4, -0.1, 1e-6, raws[1], raws[4], pres[1], pres[4], {}, {})
+    with_all = tmp_path / "all.npz"
+    an.save_npz(cap, with_all, channels={c: (raws[c], pres[c]) for c in raws})
+    z = np.load(with_all)
+    assert sorted(f for f in z.files if f.startswith("raw")) == ["raw_ch1", "raw_ch2", "raw_ch4"]
+    for c in raws:
+        assert np.array_equal(z[f"raw_ch{c}"], raws[c])
+    meta = json.loads(str(z["meta_json"]))
+    assert sorted(meta["channels"]) == ["1", "2", "4"] and meta["channels"]["2"]["yinc"] == 0.1
+    back = an.load_npz(with_all)                    # opens as the V/I pair (Power analysis -> Open)
+    assert back.v.tobytes() == cap.v.tobytes() and back.i.tobytes() == cap.i.tobytes()
+    assert (back.v_ch, back.i_ch, back.n) == (1, 4, 3000)
+    plain = tmp_path / "plain.npz"
+    an.save_npz(cap, plain)
+    assert with_all.stat().st_size < plain.stat().st_size + 3000 * 1.2   # CH2 added, V/I not doubled
 
 
 def test_npz_float_only_capture_round_trip(tmp_path):

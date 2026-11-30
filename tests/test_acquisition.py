@@ -432,3 +432,41 @@ def test_cancel_during_scope_measurements_sends_partial_params():
             assert 1 <= len(got) < len(specs)
             assert not m.armed and not m.busy_raw
     run(go())
+
+
+def test_cancel_mid_save_raw_leaves_the_scope_free():
+    async def go():
+        async with scope_stack(throughput=2e6) as (fake, scope):
+            await scope._w(":STOP")
+            sink = Sink()
+            m = AcquisitionManager(scope, sink)
+            task = asyncio.create_task(m.dump_raw())
+            await wait_for(lambda: sink.of_type("raw_dump_progress"))
+            assert m.busy_raw
+            await m.command("cancel")                      # same path as raw_cancel
+            await asyncio.wait_for(task, 5)
+            assert m.busy_raw is False and m.last_dump is None
+            assert sink.of_type("raw_dump_end") and not sink.of_type("raw_dump_done")
+            assert any("cancelled" in t["msg"] for t in sink.of_type("toast"))
+            # controls are accepted again
+            await m.control("set_channel_scale", {"ch": 1, "val": 2})
+            assert not sink.of_type("error")
+    run(go())
+
+
+def test_save_raw_is_refused_while_armed_or_busy():
+    async def go():
+        async with scope_stack(wait_range=(3, 3)) as (fake, scope):
+            sink = Sink()
+            m = AcquisitionManager(scope, sink)
+            await m.command("single")
+            await wait_for(lambda: m.armed)
+            await m.dump_raw()
+            assert sink.of_type("raw_dump_end") and m.busy_raw is False
+            assert "Waiting for a trigger" in sink.of_type("toast")[-1]["msg"]
+            await m.command("cancel")
+            m.busy_raw = True                              # a RAW read running elsewhere
+            await m.dump_raw()
+            assert "already in progress" in sink.of_type("error")[-1]["msg"]
+            assert m.busy_raw is True                      # not cleared by the refused call
+    run(go())

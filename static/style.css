@@ -512,6 +512,13 @@ button, input, select { font: inherit; color: inherit; }
 .save-section { display: flex; flex-direction: column; gap: 4px; }
 .save-section .btn { width: 100%; justify-content: flex-start; font-size: 11px; padding: 5px 8px; }
 
+.raw-save-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 10.5px; color: var(--text-dim); }
+.raw-save-status[hidden] { display: none; }
+.raw-save-status .mono { flex: 1 1 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.raw-save-status .bar { flex: 1; height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
+.raw-save-status .bar > i { display: block; height: 100%; width: 100%; background: var(--accent); transform-origin: left center; transform: scaleX(0); }
+.raw-save-status .btn { padding: 2px 8px; font-size: 11px; }
+
 .slider-row { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
 .slider-row label { font-size: 11px; color: var(--text-dim); min-width: 52px; flex-shrink: 0; }
 .slider-row input[type="range"] { flex: 1; accent-color: var(--accent); }

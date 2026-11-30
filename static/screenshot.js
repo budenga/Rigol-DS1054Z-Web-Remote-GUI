@@ -16,6 +16,8 @@ import {
     getChannelData,
 } from './renderer.js';
 import { formatSI } from './controls.js';
+import { on } from './bus.js';
+import { toast } from './toast.js';
 
 let _overlayVisible = false;
 let _currentImg = null;
@@ -59,6 +61,81 @@ export function initScreenshot() {
     });
     document.getElementById('btn-save-canvas').addEventListener('click', _saveCanvas);
     document.getElementById('btn-save-csv').addEventListener('click', _saveCSV);
+    _initSaveRaw();
+}
+
+// --- Save RAW (.npz): the whole memory of every enabled channel of the stopped scope ---
+
+let _rawBusy = false;
+let _acq = null;
+
+function _initSaveRaw() {
+    const btn = document.getElementById('btn-save-raw');
+    const box = document.getElementById('raw-save-status');
+    const text = document.getElementById('raw-save-text');
+    const bar = document.getElementById('raw-save-bar');
+    btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        _rawBusy = true;
+        _setRawProgress(text, bar, box, 'Reading RAW memory…', 0);
+        if (!sendMessage({ type: 'raw_save' })) {
+            _rawBusy = false;
+            box.hidden = true;
+            toast('Not connected to the server', 'error');
+        }
+        _renderRawButton(btn);
+    });
+    document.getElementById('raw-save-cancel').addEventListener('click', () => {
+        sendMessage({ type: 'raw_cancel' });
+    });
+    on('acq_state', (s) => {
+        _acq = s;
+        _renderRawButton(btn);
+    });
+    on('raw_dump_end', () => {            // refused, failed or cancelled: no file follows
+        _rawBusy = false;
+        box.hidden = true;
+        _renderRawButton(btn);
+    });
+    on('raw_dump_progress', (d) => {
+        if (!_rawBusy) return;
+        const idx = Math.max(0, (d.channels || []).indexOf(d.ch));
+        const nch = Math.max(1, (d.channels || []).length);
+        const frac = Math.min(1, (idx + d.done / d.total) / nch);
+        _setRawProgress(text, bar, box,
+            `Reading RAW… CH${d.ch} ${Math.round(100 * d.done / d.total)} % · ETA ${d.eta_s.toFixed(1)} s`, frac);
+    });
+    on('raw_dump_done', async (d) => {
+        _rawBusy = false;
+        box.hidden = true;
+        _renderRawButton(btn);
+        try {
+            const r = await fetch(`/scope/raw.npz?id=${d.id}`);
+            if (!r.ok) {
+                let msg = `Save RAW failed (${r.status})`;
+                try { msg = (await r.json()).error || msg; } catch { /* not JSON */ }
+                toast(msg, 'error');
+                return;
+            }
+            _downloadBlob(await r.blob(), _rawFilename());
+            const mb = (d.bytes_per_s / 1e6).toFixed(2);
+            toast(`RAW saved: ${d.n.toLocaleString('en-US')} points × ${d.channels.length} ch in ${d.seconds.toFixed(1)} s (${mb} MB/s)`, 'ok');
+        } catch {
+            toast('Cannot reach the server to download the RAW file', 'error');
+        }
+    });
+    _renderRawButton(btn);
+}
+
+function _setRawProgress(text, bar, box, msg, frac) {
+    text.textContent = msg;
+    text.title = msg;
+    bar.style.transform = `scaleX(${frac})`;
+    box.hidden = false;
+}
+
+function _renderRawButton(btn) {
+    btn.disabled = _rawBusy || !!(_acq && (_acq.busy_raw || _acq.armed));
 }
 
 /**
@@ -152,6 +229,10 @@ function _screenshotFilename() {
 
 function _canvasFilename() {
     return `DS1054Z_canvas_${_timestamp()}.png`;
+}
+
+function _rawFilename() {
+    return `DS1054Z_raw_${_timestamp()}.npz`;
 }
 
 function _csvFilename() {

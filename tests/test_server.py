@@ -172,3 +172,52 @@ def test_hold_keeps_current_capture(client):
         m2 = recv_until(ws, lambda m: m.get("type") == "analysis_meta")["data"]
         assert m2["id"] == 2 and m2["rev"] > m1["rev"]
         settle(ws)
+
+
+# --- Save RAW from the Scope view (Phase 2) -------------------------------------------
+
+def test_save_raw_after_single_capture_downloads_every_enabled_channel(client):
+    from rigol import analysis as an
+    import io
+    with client.websocket_connect("/ws") as ws:
+        drain_initial(ws)
+        ws.send_text(json.dumps({"type": "control", "cmd": "set_channel_display",
+                                 "args": {"ch": 2, "on": True}}))
+        ws.send_text(json.dumps({"type": "acq", "cmd": "single"}))
+        recv_until(ws, lambda m: m.get("type") == "capture")
+        # wait until the scope has stopped and the app is no longer armed
+        recv_until(ws, lambda m: m.get("type") == "acq_state" and not m["data"]["armed"]
+                   and m["data"]["trig_status"] == "STOP")
+        ws.send_text(json.dumps({"type": "raw_save"}))
+        got = []
+        done = recv_until(ws, lambda m: m.get("type") == "raw_dump_done", collect=got)["data"]
+        prog = [m["data"] for m in got if isinstance(m, dict) and m.get("type") == "raw_dump_progress"]
+        assert prog and prog[-1]["done"] == prog[-1]["total"] and prog[0]["channels"] == [1, 2, 4]
+        assert done["channels"] == [1, 2, 4] and done["n"] > 1200
+        r = client.get("/scope/raw.npz", params={"id": done["id"]})
+        assert r.status_code == 200 and "DS1054Z_raw_" in r.headers["content-disposition"]
+        z = np.load(io.BytesIO(r.content))
+        fake = appmod._fake
+        for ch in (1, 2, 4):
+            assert np.array_equal(z[f"raw_ch{ch}"], fake.expected_raw(ch, raw=True))
+        cap = an.load_npz(io.BytesIO(r.content))            # Power analysis -> Open...
+        assert (cap.v_ch, cap.i_ch, cap.n) == (1, 4, done["n"])
+        # a stale id is refused, and the scope is free again
+        assert client.get("/scope/raw.npz", params={"id": done["id"] + 1}).status_code == 409
+        assert appmod._manager.busy_raw is False
+
+
+def test_save_raw_while_running_gives_a_warning_and_no_file(client):
+    with client.websocket_connect("/ws") as ws:
+        drain_initial(ws)
+        assert client.get("/scope/raw.npz").status_code == 404
+        ws.send_text(json.dumps({"type": "acq", "cmd": "free"}))
+        settle(ws)
+        ws.send_text(json.dumps({"type": "raw_save"}))
+        got = []
+        recv_until(ws, lambda m: m.get("type") == "raw_dump_end", collect=got)
+        toasts = [m for m in got if isinstance(m, dict) and m.get("type") == "toast"]
+        assert toasts and "Stop the scope first" in toasts[0]["msg"] and toasts[0]["level"] == "warn"
+        assert not [m for m in got if isinstance(m, dict) and m.get("type") == "raw_dump_done"]
+    assert client.get("/scope/raw.npz").status_code == 404
+    assert appmod._manager.busy_raw is False

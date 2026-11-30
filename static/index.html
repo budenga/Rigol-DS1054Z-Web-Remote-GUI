@@ -703,6 +703,12 @@
                 <button class="btn" id="btn-screenshot-gray">Save Screenshot (grayscale)</button>
                 <button class="btn" id="btn-save-canvas">Save Canvas</button>
                 <button class="btn" id="btn-save-csv">Save Data (CSV)</button>
+                <button class="btn" id="btn-save-raw" title="Read the full memory of every enabled channel from the stopped scope and save it as .npz (also opens in Power analysis)">Save RAW (.npz)</button>
+            </div>
+            <div class="raw-save-status" id="raw-save-status" hidden>
+                <span class="mono" id="raw-save-text"></span>
+                <span class="bar"><i id="raw-save-bar"></i></span>
+                <button class="btn" id="raw-save-cancel">Cancel</button>
             </div>
         </div>
 
