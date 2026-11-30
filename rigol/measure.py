@@ -7,10 +7,11 @@ are available the instant the capture is (no ``:MEAS:ITEM?`` round trip of ~0.4 
 
 Definitions follow the Programming Guide (``:MEASure`` overview, pp. 2-112..2-115):
 
-* ``VTOP`` / ``VBASe``: the plateau of the upper / lower half of the samples, found with a
-  64-bin histogram (mean of the samples in the modal bin and its two neighbours). When there
-  is no clear plateau (less than 15 % of that half sits in it, e.g. a ramp) the extreme
-  (``VMAX`` / ``VMIN``) is used. The scope's own algorithm is not public, so values may
+* ``VTOP`` / ``VBASe``: the plateau of the upper / lower half of the samples: the mean of the
+  samples within 15 % of the full range around the histogram mode (bins no finer than twice the
+  ADC's sample quantum, so noise does not hide the mode). The less of that half lies in the
+  window (a ramp, a sine), the more the extreme (``VMAX`` / ``VMIN``) is blended in, smoothly.
+  The scope's own algorithm is not public, so values may
   differ slightly; the Vtop/Vbase-based items (VTOP, VBASe, VAMP, OVERshoot, PREShoot, the
   thresholds and everything measured at them) inherit that difference.
 * ``VUPper`` / ``VMID`` / ``VLOWer``: ``Vbase + Vamp * (0.9 | 0.5 | 0.1)`` (the scope's default
@@ -28,7 +29,7 @@ Definitions follow the Programming Guide (``:MEASure`` overview, pp. 2-112..2-11
   ``VARIance`` is the population variance. ``VAVG`` and ``VRMS`` cover the whole screen.
 * ``RDELay``/``FDELay`` = time of the first rising/falling middle crossing of source B minus
   that of source A (negative when B comes first); ``RPHase``/``FPHase`` = delay / period of A
-  * 360 degrees.
+  * 360 degrees, wrapped into (-180, 180].
 * Samples clipped by the ADC (raw 0 or 255) are NaN and ignored everywhere. An item that
   cannot be defined (no edge, flat line, fewer than two crossings) is ``None``.
 """
@@ -122,8 +123,6 @@ def valid_app_spec(spec: str) -> bool:
 # One signal
 # ---------------------------------------------------------------------------
 
-_PLATEAU_BINS = 64
-_PLATEAU_MIN_FRACTION = 0.15
 
 
 class _Signal:
@@ -148,16 +147,34 @@ class _Signal:
         return float(np.min(self.v[self.fin])) if self.nfin else None
 
     @staticmethod
-    def _plateau(x: np.ndarray, fallback: float) -> float:
-        if x.size < 3 or x.max() <= x.min():
+    def _plateau(x: np.ndarray, fallback: float, full_range: float) -> float:
+        """Level of the plateau of ``x`` (one half of the samples), ``fallback`` when there is none.
+
+        The mode is found with bins no finer than twice the sample quantum of the data (an 8-bit
+        ADC puts the samples on a grid; finer bins count in a comb pattern and lose the mode as
+        soon as there is a little noise). The plateau is the mean of the samples within a window
+        of 15 % of the full range around the mode. The share of the half that lies in that window
+        decides how far the result is trusted: ~all of it is a plateau, a third is a ramp or a
+        sine and gives (mostly) the extreme ``fallback``; the blend is smooth, there is no cliff.
+        """
+        if x.size < 3 or x.max() <= x.min() or full_range <= 0:
             return fallback
-        counts, edges = np.histogram(x, bins=_PLATEAU_BINS, range=(float(x.min()), float(x.max())))
+        lo_v, hi_v = float(x.min()), float(x.max())
+        u = np.unique(x)
+        gaps = np.diff(u)
+        gaps = gaps[gaps > full_range * 1e-6]
+        quantum = float(gaps.min()) if gaps.size else 0.0
+        bin_w = min(max(0.04 * full_range, 2.0 * quantum), 0.1 * full_range)
+        nb = max(1, math.ceil((hi_v - lo_v) / bin_w))
+        counts, edges = np.histogram(x, bins=nb, range=(lo_v, hi_v))
         k = int(np.argmax(counts))
-        lo, hi = edges[max(k - 1, 0)], edges[min(k + 2, _PLATEAU_BINS)]
-        sel = x[(x >= lo) & (x <= hi)]
-        if sel.size / x.size < _PLATEAU_MIN_FRACTION:
-            return fallback
-        return float(sel.mean())
+        in_bin = x[(x >= edges[k]) & (x <= edges[k + 1])]
+        centre = float(in_bin.mean())
+        half_window = min(max(0.15 * full_range, 3.0 * quantum), 0.3 * full_range) / 2.0
+        sel = x[np.abs(x - centre) <= half_window]
+        share = sel.size / x.size
+        trust = min(1.0, max(0.0, (share - 0.4) / 0.4))
+        return float(trust * sel.mean() + (1.0 - trust) * fallback)
 
     @cached_property
     def levels(self) -> tuple[float, float] | None:
@@ -169,8 +186,8 @@ class _Signal:
             return vmax, vmin
         x = self.v[self.fin]
         mid = (vmax + vmin) / 2.0
-        top = self._plateau(x[x >= mid], vmax)
-        base = self._plateau(x[x < mid], vmin)
+        top = self._plateau(x[x >= mid], vmax, vmax - vmin)
+        base = self._plateau(x[x < mid], vmin, vmax - vmin)
         return top, base
 
     @property
@@ -202,12 +219,14 @@ class _Signal:
         return self.t0 + (a + j + float(frac)) * self.dt
 
     @cached_property
-    def edges(self) -> tuple[list[tuple], list[tuple], list[str]]:
-        """(rising, falling, order). Each edge is (t_lower, t_middle, t_upper) in seconds (a
-        value may be None when NaN samples hide the crossing); ``order`` is 'r'/'f' per edge."""
+    def edges(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(rising, falling, is_rise): ``rising`` / ``falling`` are (n, 3) arrays of the
+        (lower, middle, upper) crossing times in seconds (NaN where NaN samples hide a crossing),
+        ``is_rise`` is one bool per edge in time order."""
+        empty = np.empty((0, 3))
         amp = self.amp
         if amp is None or amp <= 0:
-            return [], [], []
+            return empty, empty, np.empty(0, dtype=bool)
         up = self.threshold(self.th[0])
         mid = self.threshold(self.th[1])
         lo = self.threshold(self.th[2])
@@ -217,17 +236,16 @@ class _Signal:
             state[self.fin & (v >= up)] = 1
             state[self.fin & (v <= lo)] = -1
         idx = np.flatnonzero(state != 0)
-        s = state[idx]
-        cs = np.flatnonzero(s[1:] != s[:-1])
+        st = state[idx]
+        cs = np.flatnonzero(st[1:] != st[:-1])
         if not cs.size:
-            return [], [], []
+            return empty, empty, np.empty(0, dtype=bool)
         A = idx[cs].astype(np.int64)                    # last sample of the old state
         B = idx[cs + 1].astype(np.int64)                # first sample of the new state
-        is_rise = s[cs] == -1
-        # Fast path, vectorised (a noisy 12 M point window can hold tens of thousands of edges):
-        # between A and B every sample lies strictly between the thresholds, so the outer
-        # crossings sit next to A and B and a one-sample jump has all three in one step.
-        tl, tm, tu = (np.full(cs.size, np.nan) for _ in range(3))
+        is_rise = st[cs] == -1
+        # Between A and B every sample lies strictly between the thresholds, so the outer
+        # crossings sit next to A and B and a one-sample jump has all three in one step: all
+        # vectorised. Only edges with a gap (several in-between samples or NaN) use the search.
 
         def interp(level, i0, i1, ok):
             x0, x1 = v[i0], v[i1]
@@ -240,39 +258,28 @@ class _Signal:
         first = np.minimum(A + 1, v.size - 1)
         last = np.maximum(B - 1, 0)
         jump = B - A == 1
-        # lower / upper crossing: rising edges leave `lo` next to A and reach `up` next to B (falling: swapped)
         tl = np.where(is_rise, interp(lo, A, first, ~jump | is_rise), interp(lo, last, B, ~jump | ~is_rise))
         tu = np.where(is_rise, interp(up, last, B, ~jump | is_rise), interp(up, A, first, ~jump | ~is_rise))
-        tm = np.where(jump, np.where(is_rise, interp(mid, A, B, jump), interp(mid, A, B, jump)), np.nan)
-        rising: list[tuple] = []
-        falling: list[tuple] = []
-        order: list[str] = []
-        for k in range(cs.size):
-            a, b = int(A[k]), int(B[k])
-            rise = bool(is_rise[k])
-            lv = (lo, mid, up)
-            fast = (tl[k], tm[k], tu[k])
-            times = []
-            for level, t in zip(lv, fast):
-                times.append(float(t) if np.isfinite(t) else self._cross(level, a, b, rise))
-            (rising if rise else falling).append(tuple(times))
-            order.append("r" if rise else "f")
-        return rising, falling, order
+        tm = np.where(jump, interp(mid, A, B, jump), np.nan)
+        times = np.column_stack((tl, tm, tu))
+        for k in np.flatnonzero(np.isnan(times).any(axis=1)):
+            a, b, rise = int(A[k]), int(B[k]), bool(is_rise[k])
+            for c, level in enumerate((lo, mid, up)):
+                if np.isnan(times[k, c]):
+                    t = self._cross(level, a, b, rise)
+                    times[k, c] = np.nan if t is None else t
+        return times[is_rise], times[~is_rise], is_rise
 
-    def _mids(self, kind: int) -> list[float]:
-        edges = self.edges[kind]
-        return [e[1] for e in edges if e[1] is not None]
+    def _mids(self, kind: int) -> np.ndarray:
+        e = self.edges[kind]
+        m = e[:, 1]
+        return m[np.isfinite(m)]
 
     def first_edge(self, kind: int) -> tuple | None:
         """First edge of ``kind`` (0 rising, 1 falling) whose three crossings are known."""
-        for e in self.edges[kind]:
-            if None not in e:
-                return e
-        return None
-
-    def delay_edge(self, kind: int) -> float | None:
-        mids = self._mids(kind)
-        return mids[0] if mids else None
+        e = self.edges[kind]
+        ok = np.flatnonzero(np.isfinite(e).all(axis=1))
+        return tuple(float(x) for x in e[ok[0]]) if ok.size else None
 
     @cached_property
     def period_bounds(self) -> tuple[float, float] | None:
@@ -280,7 +287,7 @@ class _Signal:
         for kind in (0, 1):
             mids = self._mids(kind)
             if len(mids) >= 2:
-                return mids[0], mids[1]
+                return float(mids[0]), float(mids[1])
         return None
 
     @property
@@ -297,13 +304,29 @@ class _Signal:
         return self.v[ia:ib] if ib > ia else None
 
     def pulse_width(self, positive: bool) -> float | None:
+        """Middle-to-middle time of the first complete pulse (the first start edge that is followed
+        by an end edge; later starts cannot be if that one is not)."""
         start_kind, end_kind = (0, 1) if positive else (1, 0)
-        ends = self._mids(end_kind)
-        for t in self._mids(start_kind):
-            nxt = [e for e in ends if e > t]
-            if nxt:
-                return nxt[0] - t
-        return None
+        starts, ends = self._mids(start_kind), self._mids(end_kind)
+        if not starts.size:
+            return None
+        k = int(np.searchsorted(ends, starts[0], side="right"))
+        return float(ends[k] - starts[0]) if k < ends.size else None
+
+    def paired_delay(self, other: "_Signal", kind: int) -> float | None:
+        """Time from this signal's first ``kind`` edge (0 rising, 1 falling) to the nearest
+        like-polarity edge of ``other``, folded into [-T/2, T/2) where T is this signal's period (so an
+        edge cut by the screen start cannot make the result jump a period)."""
+        mine, theirs = self._mids(kind), other._mids(kind)
+        if not mine.size or not theirs.size:
+            return None
+        ta = float(mine[0])
+        per = self.period
+        if per and per > 0:
+            # the first edge of B, folded into [-T/2, T/2): B's own earlier edge may have been cut by
+            # the screen start, which must not shift the answer by a whole period
+            return (float(theirs[0]) - ta + per / 2.0) % per - per / 2.0
+        return float(theirs[int(np.argmin(np.abs(theirs - ta)))]) - ta
 
 
 def _finite(x) -> float | None:
@@ -388,21 +411,23 @@ def _eval(item: str, s: _Signal, s2: _Signal | None):
         r, f, _o = s.edges
         return len(r) if item == "PEDGes" else len(f)
     if item in ("PPULses", "NPULses"):
-        order = s.edges[2]
-        want = "r" if item == "PPULses" else "f"
-        return sum(1 for k, e in enumerate(order[:-1]) if e == want)
+        is_rise = s.edges[2][:-1]                      # an edge followed by another one completes a pulse
+        return int(np.count_nonzero(is_rise if item == "PPULses" else ~is_rise))
     if item in ("RDELay", "FDELay", "RPHase", "FPHase"):
         if s2 is None or s2.nfin == 0:
             return None
         kind = 0 if item in ("RDELay", "RPHase") else 1
-        ta, tb = s.delay_edge(kind), s2.delay_edge(kind)
-        if ta is None or tb is None:
+        delay = s.paired_delay(s2, kind)
+        if delay is None:
             return None
-        delay = tb - ta
         if item in ("RDELay", "FDELay"):
             return delay
         p = s.period
-        return None if not p or p <= 0 else delay / p * 360.0
+        if not p or p <= 0:
+            return None
+        phase = delay / p * 360.0
+        phase = (phase + 180.0) % 360.0 - 180.0          # (-180, 180]
+        return 180.0 if phase == -180.0 else phase
     return None
 
 
