@@ -6,6 +6,17 @@ All notable changes to this project are listed here. Versions follow [Semantic V
 
 ### Added
 - GitHub Actions workflow that runs the test suite on Linux and macOS.
+- Scope view: **measurement picker** (*Choose…*) for all 37 DS1054Z measurements, per displayed channel, each computed by the app (`rigol/measure.py`, instant) or read from the scope (`:MEAS:ITEM?`). Shows the cost of the scope queries ("N scope queries ≈ X s per capture"), shared with the Power analysis view.
+- Scope view: **Save RAW (.npz)** — the full memory of every enabled channel of the stopped scope (progress, cancel); opens in the Power analysis view.
+- Scope view: **Save Canvas** now includes a header with the acquisition settings and a table of the active measurements below the plot.
+- Loading bar for scope measurements still being read (panel, status pill, Power analysis results); `?dev=1` worst-case demos for the panel.
+- Fake scope: `meas_delay_s` (0.4 s per `:MEAS:ITEM?` with `run.py --fake`), `:MEAS:ITEM?` answered for all 37 items.
+
+### Changed
+- A Single/Repeat capture is now shown as soon as its waveforms are read (about 1 s after the stop); scope measurements arrive afterwards in `capture_params` instead of delaying the image by ~0.4 s per item (about 10 s with the 18 default queries). Repeat re-arms only after they are read.
+- Measurements default to the **app**: a fresh install sends no `:MEAS:ITEM?` at all. Existing users keep their six items (Freq, Period, Vpp, Vrms, Vmax, Vmin) but now computed by the app; switch the default source to *Scope* in the picker to get the scope's own values back.
+- `.npz` files saved from the Scope view store V and I once (`raw_ch<n>`), not twice.
+- The right-hand panel of the Scope view is 280 px wide (was 240) so more measurement columns fit.
 
 ### Fixed
 - Single/Repeat captures never appeared at slow timebases: after `:SING` the scope reports RUN while it fills the pre-trigger memory, and the app took that for someone pressing RUN and switched to Free mode. RUN now counts as a manual RUN only when it outlasts a whole screen. The fake scope reproduces the RUN phase.

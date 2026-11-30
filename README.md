@@ -7,8 +7,19 @@ Remote control GUI for the Rigol DS1054Z oscilloscope (and DS1000Z/MSO1000Z seri
 ## Features
 
 - **Trigger-driven captures** — Single / Repeat / Free. In Single and Repeat every channel of a capture comes from the *same acquisition* (read while the scope is stopped). Free reads the screen without stopping and flags the capture "channels may be from different triggers".
-- **Scope view** — responsive canvas (12×8 grid), full oscilloscope control (Run/Stop/Single/Auto, V/div, Time/div, trigger, coupling, probe), measurements that arrive with each capture, draggable X/Y cursors, protocol decoder config, screenshot overlay and exports
-- **Power analysis view** — V, I and P = v·i in three lanes on a shared time axis, draggable t0–t1 window, average and RMS V / I, average power (and Prms), energy (J, mWh), charge (mAh), pulse statistics, a parameter picker that mixes computed values and scope `:MEAS:ITEM?` values, PNG / CSV / `.npz` export
+- **Scope view** — responsive canvas (12×8 grid), full oscilloscope control (Run/Stop/Single/Auto, V/div, Time/div, trigger, coupling, probe), draggable X/Y cursors, protocol decoder config, screenshot overlay and exports. Highlights:
+  - **Image first** — a Single/Repeat capture is drawn about a second after the scope stops; scope-side measurements follow with a loading bar ("Scope measurements 7/18 · ~4 s") instead of delaying the image.
+  - **Measurement picker** — choose any of the DS1054Z's 37 measurements (voltage, time, count, delay/phase, rate and area), per displayed channel. Each item is computed by the **app** from the captured points (instant, the default) or read from the **scope** (`:MEAS:ITEM?`, the exact Rigol value, ~0.4 s per item and channel). The panel shows the cost of the scope-sourced selection ("N scope queries ≈ X s per capture"); the Power analysis view keeps its own parameter list but shares that estimate.
+  - **Save RAW (.npz)** — the full internal memory of every enabled channel of the stopped scope, as a file that also opens in the Power analysis view.
+  - **Save Canvas** — the plot plus the capture's settings and a table of the measurements on screen.
+- **Measurement picker and Save Canvas** — the *Choose…* popover (37 items, App/Scope source per item, scope-query cost) and a PNG written by **Save Canvas** (plot, capture settings and the measurement table):
+
+<p>
+  <img alt="Measurement picker: 37 items in five groups with an App/Scope switch each" src="screenshots/measurement-picker-dark.png" width="48%">
+  <img alt="Save Canvas output: plot with the capture settings and the table of measurements below" src="screenshots/save-canvas-light.png" width="25%">
+</p>
+
+**Power analysis view** — V, I and P = v·i in three lanes on a shared time axis, draggable t0–t1 window, average and RMS V / I, average power (and Prms), energy (J, mWh), charge (mAh), pulse statistics, a parameter picker that mixes computed values and scope `:MEAS:ITEM?` values, PNG / CSV / `.npz` export
 - **RAW memory read** — reads the scope's internal memory (6 k … 12 M points) in 250 000-point chunks so averages and energy use millions of samples instead of the 1200 screen points
 - **Light / dark / system themes**
 - **Fake scope** — `python3.11 run.py --fake` develops and tests without hardware
@@ -21,7 +32,7 @@ Remote control GUI for the Rigol DS1054Z oscilloscope (and DS1000Z/MSO1000Z seri
 
 Both views running against the built-in fake scope (`python3.11 run.py --fake`); they follow the system light/dark theme.
 
-**Scope view** — channel controls, measurements that arrive with each capture, trigger, timebase, cursors and exports.
+**Scope view** — channel controls, the measurement table (app- or scope-sourced, with the *Choose…* picker), trigger, timebase, cursors and exports.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="screenshots/scope-light.png">
@@ -63,6 +74,19 @@ python3.11 run.py --fake
 ```
 
 Open `http://localhost:8082` (the default port) in any browser on the network.
+
+## Scope view: measurements
+
+The **Measurements** panel shows one row per chosen measurement and one column per displayed channel. **Choose…** opens the picker: all 37 DS1054Z measurements in five groups (Voltage 15, Time 10, Count 4, Delay & phase 4, Other 4), each with a checkbox and an **App / Scope** switch, plus a *Default source* for the ones you do not override. The two-source items (rise/fall delay and phase) take a "CHa → CHb" pair.
+
+| Source | How | Speed |
+|---|---|---|
+| **App** (default) | computed by the server from the same 1200 screen points the plot shows (`rigol/measure.py`) | instant, arrives with the image |
+| **Scope** | `:MEAS:ITEM? item,CHn` — the exact value the scope measures | ~0.41 s per item and channel (measured on a DS1054Z, fw 00.04.04.SP4); there is no bulk read |
+
+The footer of the picker shows the cost of the current scope-sourced selection (for example "9 scope queries ≈ 3.7 s per capture", orange above 20). It is the size of the union of the Scope view's scope-sourced items and the Power analysis view's scope parameters: the server queries each spec once per capture. The two views keep independent selections. With only App-sourced items a capture sends no `:MEAS:ITEM?` at all. Values that come from the scope are tagged *scope*; while they are being read the cells show "…" and a loading bar appears (also in the status pill and, if you picked scope parameters there, in the Power analysis results). Items marked ≈ may differ slightly from the scope's own value because the scope's Vtop/Vbase algorithm is not public (the app uses the plateau of a 64-bin histogram, falling back to Vmax/Vmin). "Measure on capture" switches all measurements off.
+
+**Save RAW (.npz)** (Screenshot & Save) reads the full internal memory of every enabled channel of the *stopped* scope and downloads `DS1054Z_raw_<timestamp>.npz` (`raw_ch<n>` per channel with its preamble). It shows progress and can be cancelled; the file also opens in the Power analysis view (**Open…**). **Save Canvas** writes the plot with a header (capture id and time, mode, time/div, sample rate, memory depth, V/div and probe per channel) and the measurement table below it, using the current theme.
 
 ## Power analysis: measuring average power and energy
 
@@ -135,7 +159,7 @@ python3.11 ds1054z-cli.py 192.168.1.100 web                 # launch the web ser
 
 The scope exposes SCPI commands over raw TCP on port 5555. The app connects directly — no VISA, no drivers, no VXI-11 (which is 27x slower).
 
-**Backend** (Python 3.11 / FastAPI): one persistent TCP connection to the scope; a priority queue serializes all SCPI communication (the scope only handles one session at a time; user controls first, screenshots last). A shared acquisition manager owns the trigger watching, snapshots, RAW reads and a 5 s state poll, so N browser tabs cause no extra scope traffic. The analysis engine (numpy) computes window statistics and drawing envelopes.
+**Backend** (Python 3.11 / FastAPI): one persistent TCP connection to the scope; a priority queue serializes all SCPI communication (the scope only handles one session at a time; user controls first, screenshots last). A shared acquisition manager owns the trigger watching, snapshots, RAW reads and a 5 s state poll, so N browser tabs cause no extra scope traffic. A capture is broadcast as soon as its waveforms are read; scope-side measurements (slow: ~0.4 s each) follow in a separate message while the scope is still stopped. The analysis engine (numpy) computes window statistics and drawing envelopes.
 
 **Frontend** (vanilla JS ES modules / Canvas 2D, no build step): the scope view draws committed captures; the Power analysis view draws from a server-built min/max envelope so peaks survive at any zoom, even with 12 M points.
 
@@ -171,6 +195,7 @@ Rigol_DS1054Z/
 │   ├── raw_reader.py       # chunked RAW memory read
 │   ├── logsetup.py         # console + --debug rotating file logging
 │   ├── analysis.py         # window stats, envelope, npz/csv I/O (numpy)
+│   ├── measure.py          # the 37 scope measurements computed from the captured points (numpy)
 │   ├── capture.py          # ScreenCapture container
 │   ├── fake_scope.py       # hardware-free SCPI server (run.py --fake)
 │   ├── waveform.py         # preamble + volt conversion helpers
@@ -184,7 +209,8 @@ Rigol_DS1054Z/
 │
 └── static/                 # browser frontend
     ├── index.html  style.css (theme tokens)  app.js  bus.js  theme.js  toast.js  popover.js
-    ├── renderer.js layout.js cursors.js controls.js measurements.js screenshot.js acquisition.js paramsync.js
+    ├── renderer.js layout.js cursors.js controls.js screenshot.js acquisition.js paramsync.js
+    ├── measurements.js meas_catalog.js meas_picker.js canvas_export.js   # measurement panel, picker, Save Canvas
     └── analysis/           # view.js plot.js results.js params.js format.js export.js (dev.js with ?dev=1)
 ```
 
